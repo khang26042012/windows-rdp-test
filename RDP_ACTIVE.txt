@@ -1,5 +1,5 @@
 TAILSCALE_IP=Chua ket noi
 HOSTNAME=windows-test
-BORE=bore.pub:51509
+BORE=bore.pub:23933
 USER=khangmc
-TIME=2026-11-13 02:14:33
+TIME=2026-11-13 02:20:41
