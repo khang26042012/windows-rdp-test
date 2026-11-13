@@ -19,57 +19,11 @@ Enable-LocalUser -Name $user
 Restart-Service TermService -Force
 Write-Host 'User setup thanh cong!' -ForegroundColor Green
 
-# 3.5. TU DONG TAI VA KHOI PHUC GOLDEN PACK TU GITHUB RELEASE
-Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host ">>> DANG TAI GOLDEN PACK 8.5 GB (CO SS ANTIGRAVITY) TU GITHUB RELEASE..." -ForegroundColor Cyan
-
-$zipPath = "C:\KHANG_GOLDEN_PACK.zip"
-$stagingDir = "C:\KHANG_STAGING"
-if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force }
-New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
-
-$releaseDir = "C:\KHANG_RELEASE"
-if (Test-Path $releaseDir) { Remove-Item $releaseDir -Recurse -Force }
-New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-
-try {
-    $env:GH_TOKEN = $env:GITHUB_TOKEN
-    $repo = if ($env:REPO_NAME) { $env:REPO_NAME } else { 'khang26042012/windows-rdp-test' }
-    Write-Host "Dang tai cac phan Golden Pack tu $repo (Release v1.0.0)..." -ForegroundColor Cyan
-    gh release download v1.0.0 --repo $repo --dir $releaseDir
-
-    Write-Host "Ghep cac phan thanh file zip..." -ForegroundColor Cyan
-    cmd.exe /c "copy /b `"$releaseDir\KHANG_GOLDEN_PACK.part1`" + `"$releaseDir\KHANG_GOLDEN_PACK.part2`" + `"$releaseDir\KHANG_GOLDEN_PACK.part3`" `"$zipPath`"" | Out-Null
-    Remove-Item $releaseDir -Recurse -Force -ErrorAction SilentlyContinue
-
-    if (Test-Path $zipPath) {
-        Write-Host "Giai nen Golden Pack bang 7-Zip..." -ForegroundColor Cyan
-        $7z = "C:\Program Files\7-Zip\7z.exe"
-        if (Test-Path $7z) {
-            & $7z x "$zipPath" -o"$stagingDir" -y | Out-Null
-        } else {
-            Expand-Archive -Path "$zipPath" -DestinationPath "$stagingDir" -Force
-        }
-
-        # Chay restore.ps1 co san trong staging de phuc hoi 100% moi thu (Desktop, Antigravity session, Registry, Apps)
-        if (Test-Path "$stagingDir\restore.ps1") {
-            Write-Host "Thuc thi restore.ps1 tu dong..." -ForegroundColor Cyan
-            & powershell.exe -ExecutionPolicy Bypass -File "$stagingDir\restore.ps1"
-        }
-
-        # Xoa file zip sau khi giai nen de tiet kiem dung luong o C
-        Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-        Write-Host "🎉 NHOI GOLDEN PACK 8.5 GB & SESSION ANTIGRAVITY THANH CONG 100%!" -ForegroundColor Green
-        Write-Host "==========================================================" -ForegroundColor Cyan
-    }
-} catch {
-    Write-Host "Loi restore Golden Pack: $_" -ForegroundColor Yellow
-}
-
-# 4. Cai dat & Khoi dong Tailscale
+# 4. Cai dat & Khoi dong Tailscale (Uu tien ket noi truoc de co IP ngay lap tuc)
 $tsKey = $env:TAILSCALE_KEY
 $tsIp = "Chua ket noi"
+$tsHostname = if ($env:TS_HOSTNAME) { $env:TS_HOSTNAME } else { 'windows-test' }
+
 if ($tsKey) {
     try {
         Write-Host 'Dang tai Tailscale MSI...' -ForegroundColor Cyan
@@ -84,7 +38,6 @@ if ($tsKey) {
         }
         
         if (Test-Path $tsExe) {
-            $tsHostname = if ($env:TS_HOSTNAME) { $env:TS_HOSTNAME } else { 'windows-test' }
             Write-Host "Dang ket noi vao mang Tailscale voi hostname: $tsHostname..." -ForegroundColor Cyan
             & $tsExe up --authkey=$tsKey --hostname=$tsHostname --unattended --accept-routes --reset
             Start-Sleep -Seconds 4
@@ -101,7 +54,7 @@ if ($tsKey) {
         Write-Host "Loi cai dat Tailscale: $_" -ForegroundColor Yellow
     }
 } else {
-    Write-Host "Chua cau hinh TAILSCALE_KEY trong GitHub Secrets. Chay qua Bore TCP..." -ForegroundColor Yellow
+    Write-Host "Chua cau hinh TAILSCALE_KEY. Chay qua Bore TCP..." -ForegroundColor Yellow
 }
 
 # 5. Tai Bore TCP Tunnel (Du phong song song)
@@ -132,7 +85,7 @@ Write-Host "USERNAME: $user" -ForegroundColor Yellow
 Write-Host '==========================================================' -ForegroundColor Green
 Write-Host ''
 
-# 6. Auto publish connection info to GitHub Repo
+# 6. Auto publish connection info to GitHub Repo (Ngay lap tuc de nguoi dung lay IP)
 $token = $env:GITHUB_TOKEN
 $repo = if ($env:REPO_NAME) { $env:REPO_NAME } else { 'khang26042012/windows-rdp-test' }
 if ($token) {
@@ -167,7 +120,54 @@ if ($token) {
     }
 }
 
-# 7. Duy tri may ao & tu dong hoi sinh bore neu rot mang
+# 7. TU DONG TAI VA KHOI PHUC GOLDEN PACK 8.5 GB TU GITHUB RELEASE (Chay tren o dia toc do cao)
+Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host ">>> BAT DAU TAI & KHOI PHUC GOLDEN PACK 8.5 GB (CO SS ANTIGRAVITY)..." -ForegroundColor Cyan
+
+$fastDrive = if (Test-Path "D:\") { "D:\" } else { "C:\" }
+$workDir = Join-Path $fastDrive "KHANG_TEMP_RESTORE"
+if (Test-Path $workDir) { Remove-Item $workDir -Recurse -Force -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+$releaseDir = Join-Path $workDir "ReleaseParts"
+$stagingDir = Join-Path $workDir "Staging"
+$zipPath = Join-Path $workDir "KHANG_GOLDEN_PACK.zip"
+
+try {
+    $env:GH_TOKEN = $env:GITHUB_TOKEN
+    Write-Host "Dang tai cac phan Golden Pack tu GitHub Release v1.0.0 (toc do cao)..." -ForegroundColor Cyan
+    gh release download v1.0.0 --repo $repo --dir $releaseDir
+
+    Write-Host "Ghep cac phan thanh file zip hoan chinh..." -ForegroundColor Cyan
+    cmd.exe /c "copy /b `"$releaseDir\KHANG_GOLDEN_PACK.part1`" + `"$releaseDir\KHANG_GOLDEN_PACK.part2`" + `"$releaseDir\KHANG_GOLDEN_PACK.part3`" `"$zipPath`"" | Out-Null
+    Remove-Item $releaseDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    if (Test-Path $zipPath) {
+        Write-Host "Giai nen Golden Pack (8.5 GB, 76.500 tep)..." -ForegroundColor Cyan
+        $7z = "C:\Program Files\7-Zip\7z.exe"
+        if (Test-Path $7z) {
+            & $7z x "$zipPath" -o"$stagingDir" -y | Out-Null
+        } else {
+            Expand-Archive -Path "$zipPath" -DestinationPath "$stagingDir" -Force
+        }
+
+        # Xoa ngay file zip sau khi giai nen de tiet kiem dung luong
+        Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+
+        if (Test-Path "$stagingDir\restore.ps1") {
+            Write-Host "Thuc thi restore.ps1 tu dong..." -ForegroundColor Cyan
+            & powershell.exe -ExecutionPolicy Bypass -File "$stagingDir\restore.ps1"
+        }
+
+        Write-Host "==========================================================" -ForegroundColor Green
+        Write-Host "🎉 NHOI GOLDEN PACK 8.5 GB & SESSION ANTIGRAVITY HOAN TAT 100%!" -ForegroundColor Green
+        Write-Host "==========================================================" -ForegroundColor Green
+    }
+} catch {
+    Write-Host "Loi restore Golden Pack: $_" -ForegroundColor Yellow
+}
+
+# 8. Duy tri may ao & tu dong hoi sinh bore neu rot mang (6 tieng)
 $duration = 21600
 $interval = 30
 $endTime = (Get-Date).AddSeconds($duration)
