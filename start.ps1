@@ -19,27 +19,41 @@ reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-T
 reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'ColorDepth' /t REG_DWORD /d 3 /f
 reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations' /v 'DWMFRAMEINTERVAL' /t REG_DWORD /d 15 /f
 
-# 3. Tao User khangmc (dam bao khong bi het han mat khau)
+# 3. Tao User khangmc, runneradmin va dong bo mat khau
 $user = 'khangmc'
-$pass = if ($env:INPUT_RDP_PASS) { $env:INPUT_RDP_PASS } elseif ($env:SECRET_RDP_PASS) { $env:SECRET_RDP_PASS } elseif ($env:RDP_PASS) { $env:RDP_PASS } else { 'KhangSMP@2026' }
+$defaultPass = 'KhangSMP@2026'
+$pass = if ($env:INPUT_RDP_PASS -and $env:INPUT_RDP_PASS.Trim() -ne '') { 
+    $env:INPUT_RDP_PASS.Trim() 
+} elseif ($env:SECRET_RDP_PASS -and $env:SECRET_RDP_PASS.Trim() -ne '') { 
+    $env:SECRET_RDP_PASS.Trim() 
+} else { 
+    $defaultPass 
+}
 $secPass = ConvertTo-SecureString $pass -AsPlainText -Force
 
-$existingUser = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
-if ($existingUser) {
-    Set-LocalUser -Name $user -Password $secPass
-} else {
-    New-LocalUser -Name $user -Password $secPass -PasswordNeverExpires $true -ErrorAction SilentlyContinue
-}
-Set-LocalUser -Name $user -PasswordNeverExpires $true -AccountNeverExpires $true -ErrorAction SilentlyContinue
-Add-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue
-Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $user -ErrorAction SilentlyContinue
-Enable-LocalUser -Name $user -ErrorAction SilentlyContinue
+foreach ($u in @($user, 'runneradmin')) {
+    $existingUser = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
+    if ($existingUser) {
+        Set-LocalUser -Name $u -Password $secPass -ErrorAction SilentlyContinue
+    } else {
+        New-LocalUser -Name $u -Password $secPass -PasswordNeverExpires $true -AccountNeverExpires $true -ErrorAction SilentlyContinue
+    }
+    Set-LocalUser -Name $u -PasswordNeverExpires $true -AccountNeverExpires $true -ErrorAction SilentlyContinue
+    Add-LocalGroupMember -Group 'Administrators' -Member $u -ErrorAction SilentlyContinue
+    Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $u -ErrorAction SilentlyContinue
+    Enable-LocalUser -Name $u -ErrorAction SilentlyContinue
 
-# Du phong bang net user
-net user $user $pass /add /expires:never /active:yes *>$null
-net user $user $pass /expires:never /active:yes *>$null
-net localgroup administrators $user /add *>$null
-net localgroup "Remote Desktop Users" $user /add *>$null
+    # Set dong thoi bang net user bao boc boi dau ngoac kep
+    net user $u "$pass" /add /expires:never /active:yes *>$null
+    net user $u "$pass" /expires:never /active:yes *>$null
+    net localgroup administrators $u /add *>$null
+    net localgroup "Remote Desktop Users" $u /add *>$null
+}
+
+# AutoAdminLogon Registry
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v "AutoAdminLogon" /t REG_SZ /d "1" /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v "DefaultUserName" /t REG_SZ /d "$user" /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v "DefaultPassword" /t REG_SZ /d "$pass" /f
 
 Restart-Service TermService -Force
 Write-Host 'User setup & RDP service thanh cong!' -ForegroundColor Green
@@ -75,10 +89,16 @@ if ($tsKey) {
                     }
                 } catch {}
             }
+            try {
+                $tsStatus = (& $tsExe status --json 2>$null | ConvertFrom-Json)
+                if ($tsStatus -and $tsStatus.Self -and $tsStatus.Self.HostName) {
+                    $tsHostname = $tsStatus.Self.HostName
+                }
+            } catch {}
             Write-Host "==========================================================" -ForegroundColor Green
             Write-Host "🎉 TAILSCALE DA KET NOI THANH CONG!" -ForegroundColor Green
             Write-Host "IP NOI BO TAILSCALE: $tsIp" -ForegroundColor Yellow
-            Write-Host "HOSTNAME: $tsHostname" -ForegroundColor Yellow
+            Write-Host "HOSTNAME THAT SU: $tsHostname" -ForegroundColor Yellow
             Write-Host "==========================================================" -ForegroundColor Green
         } else {
             Write-Host "Khong tim thay tailscale.exe!" -ForegroundColor Yellow
@@ -128,7 +148,7 @@ if ($token) {
             Accept = 'application/vnd.github.v3+json'
             'User-Agent' = 'RDP-Runner'
         }
-        $infoText = "TAILSCALE_IP=$tsIp`nHOSTNAME=$tsHostname`nBORE=bore.pub:$assignedPort`nUSER=$user`nTIME=" + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        $infoText = "TAILSCALE_IP=$tsIp`nHOSTNAME=$tsHostname`nBORE=bore.pub:$assignedPort`nUSER=.\\$user`nALT_USER=.\\runneradmin`nPASS=$pass`nTIME=" + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($infoText)
         $b64Content = [Convert]::ToBase64String($bytes)
         

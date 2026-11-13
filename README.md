@@ -19,7 +19,8 @@ Repository clone dùng để kiểm thử kết nối Tailscale độc lập, **
 ### 📱 KẾT NỐI
 
 - Sau khi khởi động xong (khoảng 30-45 giây), thông tin kết nối sẽ tự động cập nhật vào file [`RDP_ACTIVE.txt`](./RDP_ACTIVE.txt).
-- Kết nối qua Tailscale: `windows-test` hoặc IP hiển thị trong `RDP_ACTIVE.txt`.
-- Kết nối dự phòng qua Bore: `bore.pub:<port>`.
-- **Username:** `khangmc`
-- **Password:** Mật khẩu đã đặt ở trên.
+- **PC Name (Địa chỉ kết nối):**
+  - Khuyên dùng: Nhập trực tiếp **IP Tailscale** hiển thị trong `RDP_ACTIVE.txt` (tránh bị trùng tên máy cũ như `windows-test-1`, `windows-test-2`).
+  - Dự phòng: `bore.pub:<port>` (khi không dùng Tailscale).
+- **Username:** Nhập `.\khangmc` hoặc `.\runneradmin` (dấu `.\` ở đầu giúp thiết bị không bị lỗi xác thực nhầm Domain).
+- **Password:** Mật khẩu đã đặt (mặc định: `KhangSMP@2026`).
