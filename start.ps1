@@ -1,23 +1,48 @@
-﻿# 1. Setup Windows RDP & Tat NLA
+﻿# 1. Setup Windows RDP, Tat NLA & Cho phep SSL/TLS (SecurityLayer = 1 Negotiate)
 Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
-Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
 Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 0
-Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'SecurityLayer' -Value 0
+Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'SecurityLayer' -Value 1
+
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' /v 'fDenyTSConnections' /t REG_DWORD /d 0 /f
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' /v 'fSingleSessionPerUser' /t REG_DWORD /d 0 /f
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'UserAuthentication' /t REG_DWORD /d 0 /f
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'SecurityLayer' /t REG_DWORD /d 1 /f
+reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'fPromptForPassword' /t REG_DWORD /d 0 /f
+
+# Firewall: Cho phep RDP tren tat ca profile (ke ca mang ao Tailscale)
+Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
+netsh advfirewall firewall set rule group="remote desktop" new enable=Yes
+netsh advfirewall firewall add rule name="Allow-RDP-3389" dir=in action=allow protocol=TCP localport=3389 profile=any
 
 # 2. Toi uu hoa toc do & 60 FPS
 reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'ColorDepth' /t REG_DWORD /d 3 /f
 reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'ColorDepth' /t REG_DWORD /d 3 /f
 reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations' /v 'DWMFRAMEINTERVAL' /t REG_DWORD /d 15 /f
 
-# 3. Tao User khangmc
+# 3. Tao User khangmc (dam bao khong bi het han mat khau)
 $user = 'khangmc'
 $pass = if ($env:INPUT_RDP_PASS) { $env:INPUT_RDP_PASS } elseif ($env:SECRET_RDP_PASS) { $env:SECRET_RDP_PASS } elseif ($env:RDP_PASS) { $env:RDP_PASS } else { 'KhangSMP@2026' }
-New-LocalUser -Name $user -Password (ConvertTo-SecureString $pass -AsPlainText -Force) *>$null
-Add-LocalGroupMember -Group 'Administrators' -Member $user
-Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $user
-Enable-LocalUser -Name $user
+$secPass = ConvertTo-SecureString $pass -AsPlainText -Force
+
+$existingUser = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
+if ($existingUser) {
+    Set-LocalUser -Name $user -Password $secPass
+} else {
+    New-LocalUser -Name $user -Password $secPass -PasswordNeverExpires $true -ErrorAction SilentlyContinue
+}
+Set-LocalUser -Name $user -PasswordNeverExpires $true -AccountNeverExpires $true -ErrorAction SilentlyContinue
+Add-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue
+Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $user -ErrorAction SilentlyContinue
+Enable-LocalUser -Name $user -ErrorAction SilentlyContinue
+
+# Du phong bang net user
+net user $user $pass /add /expires:never /active:yes *>$null
+net user $user $pass /expires:never /active:yes *>$null
+net localgroup administrators $user /add *>$null
+net localgroup "Remote Desktop Users" $user /add *>$null
+
 Restart-Service TermService -Force
-Write-Host 'User setup thanh cong!' -ForegroundColor Green
+Write-Host 'User setup & RDP service thanh cong!' -ForegroundColor Green
 
 # 4. Cai dat & Khoi dong Tailscale (Uu tien ket noi truoc de co IP ngay lap tuc)
 $tsKey = if ($env:INPUT_TS_KEY) { $env:INPUT_TS_KEY } elseif ($env:SECRET_TS_KEY) { $env:SECRET_TS_KEY } else { $env:TAILSCALE_KEY }
