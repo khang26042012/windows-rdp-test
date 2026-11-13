@@ -11,7 +11,7 @@ reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations' /v '
 
 # 3. Tao User khangmc
 $user = 'khangmc'
-$pass = if ($env:RDP_PASS) { $env:RDP_PASS } else { 'KhangSMP@2026' }
+$pass = if ($env:INPUT_RDP_PASS) { $env:INPUT_RDP_PASS } elseif ($env:SECRET_RDP_PASS) { $env:SECRET_RDP_PASS } elseif ($env:RDP_PASS) { $env:RDP_PASS } else { 'KhangSMP@2026' }
 New-LocalUser -Name $user -Password (ConvertTo-SecureString $pass -AsPlainText -Force) *>$null
 Add-LocalGroupMember -Group 'Administrators' -Member $user
 Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $user
@@ -20,7 +20,7 @@ Restart-Service TermService -Force
 Write-Host 'User setup thanh cong!' -ForegroundColor Green
 
 # 4. Cai dat & Khoi dong Tailscale (Uu tien ket noi truoc de co IP ngay lap tuc)
-$tsKey = $env:TAILSCALE_KEY
+$tsKey = if ($env:INPUT_TS_KEY) { $env:INPUT_TS_KEY } elseif ($env:SECRET_TS_KEY) { $env:SECRET_TS_KEY } else { $env:TAILSCALE_KEY }
 $tsIp = "Chua ket noi"
 $tsHostname = if ($env:TS_HOSTNAME) { $env:TS_HOSTNAME } else { 'windows-test' }
 
@@ -40,8 +40,16 @@ if ($tsKey) {
         if (Test-Path $tsExe) {
             Write-Host "Dang ket noi vao mang Tailscale voi hostname: $tsHostname..." -ForegroundColor Cyan
             & $tsExe up --authkey=$tsKey --hostname=$tsHostname --unattended --accept-routes --reset
-            Start-Sleep -Seconds 4
-            $tsIp = (& $tsExe ip -4).Trim()
+            for ($i = 0; $i -lt 15; $i++) {
+                Start-Sleep -Seconds 2
+                try {
+                    $out = (& $tsExe ip -4 2>$null)
+                    if ($out -and $out.Trim() -match '^\d+\.\d+\.\d+\.\d+$') {
+                        $tsIp = $out.Trim()
+                        break
+                    }
+                } catch {}
+            }
             Write-Host "==========================================================" -ForegroundColor Green
             Write-Host "🎉 TAILSCALE DA KET NOI THANH CONG!" -ForegroundColor Green
             Write-Host "IP NOI BO TAILSCALE: $tsIp" -ForegroundColor Yellow

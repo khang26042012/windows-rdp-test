@@ -34,8 +34,10 @@ jobs:
     - name: Chay Windows RDP va Tunnel
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        TAILSCALE_KEY: ${{ github.event.inputs.tailscale_key || secrets.TAILSCALE_KEY }}
-        RDP_PASS: ${{ github.event.inputs.rdp_pass || secrets.RDP_PASS || 'KhangSMP@2026' }}
-        TS_HOSTNAME: ${{ github.event.inputs.hostname || 'windows-test' }}
+        INPUT_TS_KEY: ${{ github.event.inputs.tailscale_key }}
+        SECRET_TS_KEY: ${{ secrets.TAILSCALE_KEY }}
+        INPUT_RDP_PASS: ${{ github.event.inputs.rdp_pass }}
+        SECRET_RDP_PASS: ${{ secrets.RDP_PASS }}
+        TS_HOSTNAME: ${{ github.event.inputs.hostname }}
         REPO_NAME: ${{ github.repository }}
       run: pwsh -ExecutionPolicy Bypass -File .\start.ps1
