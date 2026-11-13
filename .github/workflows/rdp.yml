@@ -1,0 +1,41 @@
+name: Windows RDP Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tailscale_key:
+        description: 'Nhap Tailscale Auth Key moi can test (De trong neu dung Secret)'
+        required: false
+        default: ''
+      rdp_pass:
+        description: 'Mat khau RDP (Mac dinh: KhangSMP@2026)'
+        required: false
+        default: 'KhangSMP@2026'
+      hostname:
+        description: 'Tailscale Hostname (Mac dinh: windows-test)'
+        required: false
+        default: 'windows-test'
+
+env:
+  RDP_USER: khangmc
+
+jobs:
+  windows-rdp:
+    name: Khoi Dong Windows RDP Test
+    runs-on: windows-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Chay Windows RDP va Tunnel
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TAILSCALE_KEY: ${{ github.event.inputs.tailscale_key || secrets.TAILSCALE_KEY }}
+        RDP_PASS: ${{ github.event.inputs.rdp_pass || secrets.RDP_PASS || 'KhangSMP@2026' }}
+        TS_HOSTNAME: ${{ github.event.inputs.hostname || 'windows-test' }}
+        REPO_NAME: ${{ github.repository }}
+      run: pwsh -ExecutionPolicy Bypass -File .\start.ps1

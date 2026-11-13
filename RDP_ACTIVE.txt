@@ -1,0 +1,5 @@
+TAILSCALE_IP=100.94.59.59
+HOSTNAME=windows-khang
+BORE=bore.pub:37792
+USER=khangmc
+TIME=2026-11-12 14:39:55
