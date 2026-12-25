@@ -31,5 +31,8 @@ Vào **Settings → Secrets and variables → Actions** và đảm bảo có cá
 - `/reset_ts_hard` — Deep reset Tailscale (sao lưu & xóa state cũ, tự xác thực lại bằng `TAILSCALE_KEY`).
 - `/reset_bore` — Khởi động lại Bore tunnel & cấp lại cổng mới.
 - `/reset_rdp` — Restart dịch vụ RDP (`TermService`), Firewall & Auto-Login.
+- `/cmd <lệnh PowerShell>` — Chạy lệnh PowerShell cứu hộ từ xa (timeout 30s, tự che secret trong output; chỉ nhận đúng `TELEGRAM_CHAT_ID`).
 - `/status` — Xem trạng thái trực tiếp (thời gian còn lại, Tailscale, Bore, RDP, RAM).
 - `/help` — Hiển thị danh sách lệnh.
+
+> **Bảo mật:** Không chia sẻ `TELEGRAM_BOT_TOKEN` và luôn bật đúng `TELEGRAM_CHAT_ID` riêng của bạn khi sử dụng `/cmd`.

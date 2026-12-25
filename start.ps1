@@ -793,9 +793,54 @@ function Build-StartupTelegramMessage {
 • /reset_ts_hard — Xoa state cu (co backup) &amp; auth lai Tailscale
 • /reset_bore — Khoi dong lai Bore &amp; lay cong moi
 • /reset_rdp — Restart dich vu RDP &amp; ap lai Auto-Login
+• /cmd &lt;lenh&gt; — Chay lenh PowerShell cuu ho (timeout 30s)
 • /status — Xem trang thai truc tiep
 • /help — Xem huong dan lenh
 "@
+}
+
+function Protect-SecretOutput([string]$text) {
+    if (-not $text) { return '' }
+    $out = $text
+    foreach ($secretVal in @($pass, $tsKey, $tgToken)) {
+        if ($secretVal -and $secretVal.Length -ge 4) {
+            $out = $out.Replace($secretVal, '***REDACTED***')
+        }
+    }
+    return $out
+}
+
+function Format-TelegramPre([string]$text, [int]$maxEncodedLen = 3500) {
+    if (-not $text) { return '(khong co output)' }
+    $clean = (Protect-SecretOutput $text).TrimEnd()
+    if (-not $clean) { return '(khong co output)' }
+    $truncated = $false
+    if ($clean.Length -gt 3200) {
+        $clean = $clean.Substring(0, 3200)
+        $truncated = $true
+    }
+    $encoded = Escape-Html $clean
+    while ($encoded.Length -gt $maxEncodedLen -and $clean.Length -gt 100) {
+        $clean = $clean.Substring(0, [int]($clean.Length * 0.8))
+        $encoded = Escape-Html $clean
+        $truncated = $true
+    }
+    if ($truncated) {
+        return "<pre>$encoded</pre>`n<i>...(output da duoc cat bot)</i>"
+    }
+    return "<pre>$encoded</pre>"
+}
+
+function Invoke-RemotePowerShell([string]$commandText, [int]$timeoutSec = 30) {
+    $pwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+    if (-not $pwshExe) { $pwshExe = (Get-Command powershell -ErrorAction SilentlyContinue).Source }
+    if (-not $pwshExe) {
+        return [PSCustomObject]@{ ExitCode = -1; StdOut = ''; StdErr = 'Khong tim thay pwsh/powershell'; TimedOut = $false }
+    }
+    # Ep UTF-8 output va tat progress bar de tra ket qua sach se
+    $wrapped = '$ProgressPreference=''SilentlyContinue''; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ' + $commandText
+    $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($wrapped))
+    return Invoke-ProcessWithTimeout $pwshExe @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encodedCmd) $timeoutSec
 }
 
 function Build-StatusTelegramMessage {
@@ -835,8 +880,9 @@ function Handle-TelegramCommands {
             $msg = $upd.message
             if (-not $msg -or -not $msg.chat -or -not $msg.text) { continue }
 
-            # Chi chap nhan lenh tu dung Chat ID da cau hinh
+            # Chi chap nhan lenh tu dung Chat ID va dung nguoi gui da cau hinh
             if ([string]$msg.chat.id -ne $tgChatId) { continue }
+            if ($msg.from -and ([string]$msg.from.id -ne $tgChatId)) { continue }
             # Bo qua tin nhan cu truoc khi phien khoi dong
             if ($msg.date -and ([int64]$msg.date -lt ($sessionStartUnix - 5))) { continue }
 
@@ -884,6 +930,29 @@ function Handle-TelegramCommands {
                     Start-Sleep -Seconds 2
                     [void](Send-Telegram "<b>[Phien #$runNumber] Da restart RDP.</b> Cong 3389: <code>$(Test-LocalPort 3389)</code>")
                 }
+                '/cmd' {
+                    $cmdBody = ''
+                    if ($rawText -match '^/cmd(?:@\S+)?(?:\s+([\s\S]*))?$') {
+                        $cmdBody = ([string]$Matches[1]).Trim()
+                    }
+                    if (-not $cmdBody) {
+                        [void](Send-Telegram "<b>[Phien #$runNumber]</b> Cu phap: <code>/cmd &lt;lenh PowerShell&gt;</code>`nVi du: <code>/cmd Get-Service Tailscale,TermService</code>")
+                        break
+                    }
+                    $execRes = Invoke-RemotePowerShell $cmdBody 30
+                    if ($execRes.TimedOut) {
+                        [void](Send-Telegram "<b>[Phien #$runNumber] /cmd TIMEOUT (30s)</b> — da dung tien trinh con.")
+                    } else {
+                        $combinedOut = ''
+                        if ($execRes.StdOut) { $combinedOut += $execRes.StdOut }
+                        if ($execRes.StdErr) {
+                            if ($combinedOut) { $combinedOut += "`n--- STDERR ---`n" }
+                            $combinedOut += $execRes.StdErr
+                        }
+                        $statusLabel = "Exit: $($execRes.ExitCode)"
+                        [void](Send-Telegram "<b>[Phien #$runNumber] /cmd</b> (<code>$statusLabel</code>)`n$(Format-TelegramPre $combinedOut)")
+                    }
+                }
                 '/status' {
                     [void](Update-TailscaleStatus)
                     [void](Send-Telegram (Build-StatusTelegramMessage))
@@ -895,6 +964,7 @@ function Handle-TelegramCommands {
 • /reset_ts_hard — Xoa state cu (co backup tu dong) &amp; dang nhap lai Tailscale
 • /reset_bore — Khoi dong lai Bore tunnel &amp; lay cong moi
 • /reset_rdp — Restart TermService, Firewall &amp; Auto-Login
+• /cmd &lt;lenh&gt; — Chay PowerShell cuu ho tu xa (timeout 30s, che secret)
 • /status — Xem tinh trang live (IP, cong Bore, RAM, thoi gian con lai)
 "@)
                 }
