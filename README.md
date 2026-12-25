@@ -1,38 +1,54 @@
-# 🖥️ Windows RDP Test Node (Fast Auto-Login & Telegram Control)
+# 🖥️ Windows RDP Test Node (5-Layer Rescue, Fast Auto-Login & Independent Telegram Bot)
 
-Repository máy ảo Windows RDP nhẹ (không còn tải gói Golden Pack 8.5 GB), tự động kích hoạt **Auto-Login nhanh**, **Tailscale Watchdog** chống rớt, sửa lỗi **Bore TCP**, và gửi toàn bộ thông tin kết nối **riêng tư qua Telegram Bot** (không ghi ra file `.txt` công khai).
-
----
-
-### 🔐 GitHub Secrets cần cấu hình
-
-Vào **Settings → Secrets and variables → Actions** và đảm bảo có các secret sau:
-- `TAILSCALE_KEY` — Tailscale Auth Key (khuyên dùng *Reusable* nếu muốn dùng `/reset_ts_hard`).
-- `RDP_PASS` — Mật khẩu đăng nhập RDP.
-- `TELEGRAM_BOT_TOKEN` — Token bot Telegram nhận thông tin phiên & điều khiển lệnh.
-- `TELEGRAM_CHAT_ID` — Chat ID Telegram duy nhất được phép nhận thông tin và gửi lệnh.
+Máy ảo Windows RDP nhẹ & bền bỉ trên GitHub Actions, gồm **5 nâng cấp chống treo/sập** và **5 đường cứu hộ độc lập**, không ghi file `.txt` công khai.
 
 ---
 
-### 🚀 Cách khởi chạy
+### 🔐 GitHub Secrets
 
-1. Vào tab **Actions** → chọn **Windows RDP Test**.
-2. Bấm **Run workflow**:
-   - `tailscale_key`: Để trống để dùng Secret `TAILSCALE_KEY`.
-   - `rdp_pass`: Để trống để dùng Secret `RDP_PASS`.
-   - `hostname`: Tên máy Tailscale (mặc định: `windows-test`).
-3. Thông tin phiên (số phiên, giờ bắt đầu, giờ hết hạn 6 tiếng theo UTC+7, tài khoản, mật khẩu, IP/Hostname Tailscale, địa chỉ `bore.pub:<port>`) sẽ gửi thẳng vào Telegram của bạn.
+**Bắt buộc:**
+- `TAILSCALE_KEY` — Khuyên dùng *Reusable + Ephemeral* để tự dọn node cũ.
+- `RDP_PASS` — Mật khẩu đăng nhập RDP (`khangmc` / `runneradmin`).
+- `TELEGRAM_BOT_TOKEN` — Token bot Telegram điều khiển độc lập.
+- `TELEGRAM_CHAT_ID` — Chat ID duy nhất được phép nhận thông tin và chạy lệnh.
+
+**Tùy chọn (kích hoạt thêm tầng cứu hộ & auto-backup):**
+- `SSH_PUBLIC_KEY` — Bật đăng nhập SSH bằng key (tắt password SSH & tự mở thêm Cloudflare Quick Tunnel SSH).
+- `NGROK_AUTHTOKEN` — Tự mở tunnel `ngrok tcp` dự phòng (trỏ `:22` nếu có `SSH_PUBLIC_KEY`, ngược lại `:3389`).
+- `RCLONE_CONFIG_BASE64` — Nội dung `rclone.conf` mã hóa Base64 để `/backup_now` & auto-backup đẩy thẳng lên Google Drive/cloud.
+- `RCLONE_REMOTE` — Đích rclone (mặc định: `gdrive:RDP_Backups`).
+- `BACKUP_PASS` — Mật khẩu mã hóa `7-Zip AES-256 (-mhe=on)` cho các file backup.
 
 ---
 
-### 🤖 Lệnh Telegram điều khiển từ xa
+### 🛡️ 5 nâng cấp chống lỗi & 5 đường cứu hộ
 
-- `/reset_ts` — Cưỡng ép restart dịch vụ & kết nối lại Tailscale (giữ state hiện tại).
-- `/reset_ts_hard` — Deep reset Tailscale (sao lưu & xóa state cũ, tự xác thực lại bằng `TAILSCALE_KEY`).
-- `/reset_bore` — Khởi động lại Bore tunnel & cấp lại cổng mới.
-- `/reset_rdp` — Restart dịch vụ RDP (`TermService`), Firewall & Auto-Login.
-- `/cmd <lệnh PowerShell>` — Chạy lệnh PowerShell cứu hộ từ xa (timeout 30s, tự che secret trong output; chỉ nhận đúng `TELEGRAM_CHAT_ID`).
-- `/status` — Xem trạng thái trực tiếp (thời gian còn lại, Tailscale, Bore, RDP, RAM).
+**Chống lỗi từ gốc:**
+1. Khóa `fSingleSessionPerUser = 1` — chấm dứt lỗi đẻ 2 phiên `khangmc` chiếm kín 2 slot RDP.
+2. Ưu tiên CPU `AboveNormal` cho `tailscaled`, `sshd`, `Runner.*`, `tg_bot.ps1`; hạ `BelowNormal` cho `mpv`/`ffmpeg`; tắt `SysMain`, `WSearch`, `DiagTrack`, `wuauserv`.
+3. Tách riêng tiến trình **`tg_bot.ps1`** khỏi watchdog + heartbeat `editMessageText` mỗi 20 phút + cảnh báo tài nguyên khi RAM trống `< 1.5 GB` hoặc CPU `>= 95%`.
+4. Tất cả lệnh hệ thống & restart service đều có timeout chặt (`sc.exe` + `Wait(3000)` + `Kill($true)`).
+5. Tự động mở trang **Default Apps cho Firefox** (`ms-settings:defaultapps?registeredAppUser=...` / `registeredAppMachine=...`) khi đăng nhập RDP và **cài ngầm ChatGPT** (`winget install --id 9PLM9XGG6VKS --exact --source msstore --accept-source-agreements --accept-package-agreements --silent --disable-interactivity`).
+
+**5 đường cứu hộ độc lập:**
+1. **RDP qua Tailscale** (`100.x.x.x`, Watchdog 2 mức + *Admin mode*).
+2. **Telegram Bot độc lập** (`tg_bot.ps1`, chạy `AboveNormal` kể cả khi Tailscale/RDP/Tunnel chết).
+3. **OpenSSH Server (`:22`)** qua Tailscale (và qua `ngrok TCP` nếu cấu hình `NGROK_AUTHTOKEN`).
+4. **Cloudflare Tunnel (`cloudflared`)** cho SSH (tự bật khi có `SSH_PUBLIC_KEY`) + **Bore TCP** (đã fix regex không bắt nhầm `7835`).
+5. **SMB (`445`) / WinRM (`5985`) chỉ trên interface `Tailscale`** (`\\<TS_IP>\c$`) + **Auto-Backup / `/backup_now`** (7z AES-256 → rclone / Telegram ≤ 45 MB).
+
+---
+
+### 🤖 Lệnh Telegram (`tg_bot.ps1`)
+
+- `/status` — Xem trạng thái live (CPU, RAM, Disk, số phiên RDP, Tailscale, SSH, Tunnels, ChatGPT, Backup).
+- `/kick_rdp` — Tự động `quser` + `rwinsta` gỡ các phiên RDP bị kẹt.
+- `/reset_rdp` — Restart `TermService` an toàn (có timeout).
+- `/reset_ts` / `/reset_ts_hard` — Cưỡng ép reset / deep-reset Tailscale.
+- `/reset_tunnels` — Khởi động lại Bore / ngrok / cloudflared.
+- `/kill_heavy [tên|all]` — Tắt `mpv`/`ffmpeg` (hoặc app chỉ định/`all`) khi tải CPU/RAM cao.
+- `/backup_now [path]` — Nén `7z` (AES-256 nếu có `BACKUP_PASS`) và đẩy lên `rclone` / gửi Telegram (≤ 45 MB).
+- `/chatgpt` — Xem trạng thái cài đặt ChatGPT (`9PLM9XGG6VKS`).
+- `/firefox` — Xem URI Default Apps chính xác của Firefox.
+- `/cmd <lệnh>` — Chạy PowerShell cứu hộ từ xa (timeout 30s, tự che secret).
 - `/help` — Hiển thị danh sách lệnh.
-
-> **Bảo mật:** Không chia sẻ `TELEGRAM_BOT_TOKEN` và luôn bật đúng `TELEGRAM_CHAT_ID` riêng của bạn khi sử dụng `/cmd`.

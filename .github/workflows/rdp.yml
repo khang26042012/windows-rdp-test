@@ -15,6 +15,10 @@ on:
         description: 'Tailscale Hostname (Mac dinh: windows-test)'
         required: false
         default: 'windows-test'
+      auto_backup_minutes:
+        description: 'Tu dong backup moi N phut (0 = chi thu cong bang /backup_now)'
+        required: false
+        default: '0'
 
 env:
   RDP_USER: khangmc
@@ -31,7 +35,7 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Chay Windows RDP, Tailscale Watchdog va Telegram Bot
+    - name: Chay Windows RDP, 5-Layer Rescue, Telegram Bot va Auto-Setup
       env:
         INPUT_TS_KEY: ${{ github.event.inputs.tailscale_key }}
         SECRET_TS_KEY: ${{ secrets.TAILSCALE_KEY }}
@@ -39,6 +43,12 @@ jobs:
         SECRET_RDP_PASS: ${{ secrets.RDP_PASS }}
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+        NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
+        RCLONE_CONFIG_BASE64: ${{ secrets.RCLONE_CONFIG_BASE64 }}
+        RCLONE_REMOTE: ${{ secrets.RCLONE_REMOTE }}
+        BACKUP_PASS: ${{ secrets.BACKUP_PASS }}
+        AUTO_BACKUP_MINUTES: ${{ github.event.inputs.auto_backup_minutes }}
         TS_HOSTNAME: ${{ github.event.inputs.hostname }}
         REPO_NAME: ${{ github.repository }}
         RUN_NUMBER: ${{ github.run_number }}

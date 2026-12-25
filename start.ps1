@@ -1,6 +1,8 @@
 # ==============================================================================
-# KHANG CLOUD - WINDOWS RDP NODE (LIGHTWEIGHT, TELEGRAM CONTROL, SELF-HEALING)
-# Fast Auto-Login | Tailscale Watchdog + Remote Reset | Bore Fixed | No TXT Leak
+# KHANG CLOUD - WINDOWS RDP ULTRA-RESILIENT NODE (5-LAYER RESCUE ARCHITECTURE)
+# Fast Auto-Login | fSingleSessionPerUser=1 | CPU Priority Guard | Tailscale
+# OpenSSH (Tailscale + optional ngrok/cloudflared) | Independent Telegram Bot
+# Auto-Open Firefox Default Apps | Auto-Install ChatGPT (msstore) | Auto-Backup
 # ==============================================================================
 
 $ErrorActionPreference = 'Continue'
@@ -10,6 +12,7 @@ $ProgressPreference = 'SilentlyContinue'
 # ------------------------------------------------------------------------------
 # 0. CAU HINH BIEN MOI TRUONG & AN SECRET TRONG LOG GITHUB ACTIONS
 # ------------------------------------------------------------------------------
+$scriptDir = $PSScriptRoot
 $user = if ($env:RDP_USER -and $env:RDP_USER.Trim() -ne '') { $env:RDP_USER.Trim() } else { 'khangmc' }
 $repoName = if ($env:REPO_NAME -and $env:REPO_NAME.Trim() -ne '') { $env:REPO_NAME.Trim() } else { 'unknown' }
 $runNumber = if ($env:RUN_NUMBER -and $env:RUN_NUMBER.Trim() -ne '') { $env:RUN_NUMBER.Trim() } else { 'N/A' }
@@ -21,15 +24,11 @@ $tsKey = if ($env:INPUT_TS_KEY -and $env:INPUT_TS_KEY.Trim() -ne '') {
     $env:SECRET_TS_KEY.Trim()
 } elseif ($env:TAILSCALE_KEY -and $env:TAILSCALE_KEY.Trim() -ne '') {
     $env:TAILSCALE_KEY.Trim()
-} else {
-    ''
-}
+} else { '' }
 
 $tsRequestedHostname = if ($env:TS_HOSTNAME -and $env:TS_HOSTNAME.Trim() -ne '') {
     ($env:TS_HOSTNAME.Trim() -replace '[^a-zA-Z0-9\-]', '-').Trim('-')
-} else {
-    'windows-test'
-}
+} else { 'windows-test' }
 if (-not $tsRequestedHostname) { $tsRequestedHostname = 'windows-test' }
 
 $pass = if ($env:INPUT_RDP_PASS -and $env:INPUT_RDP_PASS.Trim() -ne '') {
@@ -39,7 +38,6 @@ $pass = if ($env:INPUT_RDP_PASS -and $env:INPUT_RDP_PASS.Trim() -ne '') {
 } elseif ($env:RDP_PASS -and $env:RDP_PASS.Trim() -ne '') {
     $env:RDP_PASS.Trim()
 } else {
-    # Tao mat khau ngau nhien neu khong co input/secret (tranh hardcode tren repo public)
     $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#!'
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $bytes = New-Object byte[] 14
@@ -48,30 +46,49 @@ $pass = if ($env:INPUT_RDP_PASS -and $env:INPUT_RDP_PASS.Trim() -ne '') {
     -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
 }
 
-$tgToken = if ($env:TELEGRAM_BOT_TOKEN -and $env:TELEGRAM_BOT_TOKEN.Trim() -ne '') { $env:TELEGRAM_BOT_TOKEN.Trim() } else { '' }
-$tgChatId = if ($env:TELEGRAM_CHAT_ID -and $env:TELEGRAM_CHAT_ID.Trim() -ne '') { $env:TELEGRAM_CHAT_ID.Trim() } else { '' }
+$tgToken = if ($env:TELEGRAM_BOT_TOKEN) { $env:TELEGRAM_BOT_TOKEN.Trim() } else { '' }
+$tgChatId = if ($env:TELEGRAM_CHAT_ID) { $env:TELEGRAM_CHAT_ID.Trim() } else { '' }
+$sshPubKey = if ($env:SSH_PUBLIC_KEY) { $env:SSH_PUBLIC_KEY.Trim() } else { '' }
+$ngrokToken = if ($env:NGROK_AUTHTOKEN) { $env:NGROK_AUTHTOKEN.Trim() } else { '' }
+$rcloneB64 = if ($env:RCLONE_CONFIG_BASE64) { $env:RCLONE_CONFIG_BASE64.Trim() } else { '' }
+$rcloneRemote = if ($env:RCLONE_REMOTE -and $env:RCLONE_REMOTE.Trim() -ne '') { $env:RCLONE_REMOTE.Trim() } else { 'gdrive:RDP_Backups' }
+$backupPass = if ($env:BACKUP_PASS) { $env:BACKUP_PASS } else { '' }
+$autoBackupMin = 0
+if ($env:AUTO_BACKUP_MINUTES -match '^\d+$') { $autoBackupMin = [int]$env:AUTO_BACKUP_MINUTES }
 
 # Che tat ca secret trong GitHub Actions log
-foreach ($secretVal in @($pass, $tsKey, $tgToken, $tgChatId)) {
+foreach ($secretVal in @($pass, $tsKey, $tgToken, $tgChatId, $ngrokToken, $rcloneB64, $backupPass)) {
     if ($secretVal -and $secretVal.Length -ge 4) {
         Write-Host "::add-mask::$secretVal"
     }
 }
 
-# Tinh thoi gian phien (gio Viet Nam UTC+7)
 $sessionStartUtc = [DateTime]::UtcNow
 $sessionDurationSec = 21600
 $sessionEndUtc = $sessionStartUtc.AddSeconds($sessionDurationSec)
 $sessionStartUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$sessionEndUnix = [DateTimeOffset]::new($sessionEndUtc, [TimeSpan]::Zero).ToUnixTimeSeconds()
 $vnOffset = [TimeSpan]::FromHours(7)
 $startVnStr = $sessionStartUtc.Add($vnOffset).ToString('HH:mm:ss dd/MM/yyyy')
 $endVnStr = $sessionEndUtc.Add($vnOffset).ToString('HH:mm:ss dd/MM/yyyy')
 
-# Thu muc tam cho log bore (khong ghi bat ky file txt nao vao repo)
-$tempWork = Join-Path $env:TEMP ("rdp_node_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-New-Item -ItemType Directory -Path $tempWork -Force | Out-Null
-$boreOutLog = Join-Path $tempWork 'bore_out.tmp'
-$boreErrLog = Join-Path $tempWork 'bore_err.tmp'
+# Thu muc tam dung chung (KHONG ghi bat ky file txt nao vao repo)
+$stateDir = Join-Path $env:TEMP ("rdp_node_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+$statusFile = Join-Path $stateDir 'status.json'
+$resetTunnelsFlag = Join-Path $stateDir 'reset_tunnels.flag'
+$stopBotFlag = Join-Path $stateDir 'stop_bot.flag'
+$chatgptStatusFile = Join-Path $stateDir 'chatgpt_status.txt'
+$firefoxUriFile = Join-Path $stateDir 'firefox_uri.txt'
+$boreDir = Join-Path $stateDir 'bore'
+$boreExe = Join-Path $boreDir 'bore.exe'
+$boreOutLog = Join-Path $stateDir 'bore_out.tmp'
+$boreErrLog = Join-Path $stateDir 'bore_err.tmp'
+$cfDir = Join-Path $stateDir 'cloudflared'
+$cfExe = Join-Path $cfDir 'cloudflared.exe'
+$cfLog = Join-Path $stateDir 'cloudflared.tmp'
+$ngrokDir = Join-Path $stateDir 'ngrok'
+$ngrokExe = Join-Path $ngrokDir 'ngrok.exe'
 
 # Trang thai dung chung
 $script:tsExe = $null
@@ -83,15 +100,19 @@ $script:tsOnline = $false
 $script:tsResetCount = 0
 $script:boreProc = $null
 $script:borePort = $null
-$script:boreResetCount = 0
 $script:boreStartedAt = [DateTime]::MinValue
-$script:lastTgOffset = 0
-$script:boreDir = Join-Path $tempWork 'bore'
-$script:boreExe = Join-Path $script:boreDir 'bore.exe'
+$script:ngrokProc = $null
+$script:ngrokAddr = $null
+$script:cfProc = $null
+$script:cfUrl = $null
+$script:sshReady = $false
+$script:botProc = $null
 $script:autoLoginStatus = 'Chua kich hoat'
+$script:firefoxUri = 'ms-settings:defaultapps'
+$script:lastBackup = 'Chua co'
 
 # ------------------------------------------------------------------------------
-# HELPER FUNCTIONS
+# HELPER FUNCTIONS (TIMEOUT-SAFE, ANTI-DEADLOCK)
 # ------------------------------------------------------------------------------
 function Escape-Html([string]$text) {
     if ($null -eq $text) { return '' }
@@ -117,29 +138,12 @@ function Send-Telegram([string]$htmlMessage) {
             if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
         }
     }
-    Write-Host "[TG] Khong gui duoc tin nhan Telegram sau 3 lan thu." -ForegroundColor Yellow
     return $false
 }
 
-function Initialize-TelegramOffset {
-    if (-not $tgToken) { return }
-    try {
-        # Bo qua toan bo lenh cu truoc khi phien nay khoi dong
-        $uri = "https://api.telegram.org/bot$tgToken/getUpdates?offset=-1&timeout=0"
-        $resp = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 10 -ErrorAction Stop
-        if ($resp.ok -and $resp.result -and $resp.result.Count -gt 0) {
-            $script:lastTgOffset = ([int64]$resp.result[-1].update_id) + 1
-        }
-    } catch {}
-}
-
 function Invoke-ProcessWithTimeout([string]$filePath, [string[]]$arguments, [int]$timeoutSec = 25) {
-    $result = [PSCustomObject]@{
-        ExitCode = -1
-        StdOut   = ''
-        StdErr   = ''
-        TimedOut = $false
-    }
+    $result = [PSCustomObject]@{ ExitCode = -1; StdOut = ''; StdErr = ''; TimedOut = $false }
+    $p = $null
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $filePath
@@ -164,13 +168,8 @@ function Invoke-ProcessWithTimeout([string]$filePath, [string[]]$arguments, [int
             return $result
         }
         $p.WaitForExit()
-        # Chong deadlock khi tien trinh con mo handle stdout/stderr ke thua
-        if ($outTask.Wait(3000)) {
-            $result.StdOut = $outTask.Result
-        }
-        if ($errTask.Wait(3000)) {
-            $result.StdErr = $errTask.Result
-        }
+        if ($outTask.Wait(3000)) { $result.StdOut = $outTask.Result }
+        if ($errTask.Wait(3000)) { $result.StdErr = $errTask.Result }
         $result.ExitCode = $p.ExitCode
     } catch {
         $result.StdErr = $_.Exception.Message
@@ -187,12 +186,8 @@ function Read-SharedFile([string]$path) {
         try {
             $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
             return $sr.ReadToEnd()
-        } finally {
-            $fs.Dispose()
-        }
-    } catch {
-        return ''
-    }
+        } finally { $fs.Dispose() }
+    } catch { return '' }
 }
 
 function Strip-Ansi([string]$text) {
@@ -204,36 +199,70 @@ function Test-LocalPort([int]$port) {
     try {
         $client = New-Object System.Net.Sockets.TcpClient
         $ar = $client.BeginConnect('127.0.0.1', $port, $null, $null)
-        $connected = $ar.AsyncWaitHandle.WaitOne(1500, $false)
-        if ($connected) {
-            $client.EndConnect($ar)
-            $client.Close()
-            return $true
-        }
+        $connected = $ar.AsyncWaitHandle.WaitOne(1200, $false)
+        if ($connected) { $client.EndConnect($ar); $client.Close(); return $true }
         $client.Close()
     } catch {}
     return $false
 }
 
-function Format-RemainingTime {
-    $rem = $sessionEndUtc - [DateTime]::UtcNow
-    if ($rem.TotalSeconds -le 0) { return '00:00:00' }
-    return ('{0:D2}:{1:D2}:{2:D2}' -f [int][Math]::Floor($rem.TotalHours), $rem.Minutes, $rem.Seconds)
+function Save-SharedStatus {
+    $obj = @{
+        tsIp       = $script:tsIp
+        tsHostname = $script:tsHostname
+        tsDnsName  = $script:tsDnsName
+        tsState    = $script:tsState
+        tsOnline   = $script:tsOnline
+        borePort   = $script:borePort
+        ngrokAddr  = $script:ngrokAddr
+        cfUrl      = $script:cfUrl
+        sshReady   = $script:sshReady
+        lastBackup = $script:lastBackup
+        updatedUtc = [DateTime]::UtcNow.ToString('o')
+    }
+    try {
+        $tmpFile = "$statusFile.tmp"
+        ($obj | ConvertTo-Json -Compress) | Set-Content -Path $tmpFile -Encoding UTF8 -Force
+        Move-Item -Path $tmpFile -Destination $statusFile -Force -ErrorAction SilentlyContinue
+    } catch {}
+}
+
+function Tune-ProcessPriorities {
+    # Uu tien CPU cho dich vu song con de du CPU 100% van phan hoi
+    foreach ($name in @('tailscaled', 'sshd', 'Runner.Listener', 'Runner.Worker')) {
+        Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {
+            try { $_.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
+        }
+    }
+    if ($script:botProc -and -not $script:botProc.HasExited) {
+        try { $script:botProc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
+    }
+    # Ha uu tien cho app nen dong / nen video de khong bao gio bop nghet VM
+    foreach ($name in @('mpv', 'ffmpeg')) {
+        Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {
+            try { $_.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}
+        }
+    }
 }
 
 # ------------------------------------------------------------------------------
-# 1. TOI UU NGUON DIEN, WINDOWS RDP & FIREWALL
+# 1. TOI UU HE THONG, DICH VU NEN, RDP, FIREWALL & SMB/WINRM TREN TAILSCALE
 # ------------------------------------------------------------------------------
 function Configure-PowerAndRdp {
-    # Tat che do sleep / hibernate de tranh rot mang va rot Tailscale
+    # Tat che do sleep / hibernate
     powercfg /change standby-timeout-ac 0 *>$null
     powercfg /change standby-timeout-dc 0 *>$null
     powercfg /change hibernate-timeout-ac 0 *>$null
     powercfg /change monitor-timeout-ac 0 *>$null
     powercfg /hibernate off *>$null
 
-    # Bat RDP, tat NLA de ket noi tu dien thoai/may tinh muot hon
-    # fSingleSessionPerUser=1: vao lai se gan dung phien cu, tranh mo 2 phien khangmc chiem kin 2 slot RDP cua Windows Server
+    # Tat dich vu ngam ngon CPU/IO khong can thiet tren server RDP
+    foreach ($svcName in @('SysMain', 'WSearch', 'DiagTrack', 'wuauserv')) {
+        [void](Invoke-ProcessWithTimeout 'sc.exe' @('stop', $svcName) 8)
+        [void](Invoke-ProcessWithTimeout 'sc.exe' @('config', $svcName, 'start=', 'disabled') 8)
+    }
+
+    # Bat RDP, tat NLA, KHOA fSingleSessionPerUser=1 de tranh mo 2 phien khangmc chiem kin 2 slot
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server' /v 'fDenyTSConnections' /t REG_DWORD /d 0 /f *>$null
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server' /v 'fSingleSessionPerUser' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'UserAuthentication' /t REG_DWORD /d 0 /f *>$null
@@ -241,7 +270,7 @@ function Configure-PowerAndRdp {
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'fPromptForPassword' /t REG_DWORD /d 0 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'fPromptForPassword' /t REG_DWORD /d 0 /f *>$null
 
-    # Keepalive & chong ngat phien RDP khi rot mang tam thoi
+    # Keepalive & giu phien khi rot mang tam thoi
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'KeepAliveEnable' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'KeepAliveInterval' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'MaxDisconnectionTime' /t REG_DWORD /d 0 /f *>$null
@@ -250,12 +279,19 @@ function Configure-PowerAndRdp {
     reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'fResetBroken' /t REG_DWORD /d 0 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'fResetBroken' /t REG_DWORD /d 0 /f *>$null
 
-    # Toi uu mau & FPS
+    # Toi uu mau & FPS (khong dung hieu ung nang tren may khong GPU)
     reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'ColorDepth' /t REG_DWORD /d 3 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' /v 'ColorDepth' /t REG_DWORD /d 3 /f *>$null
     reg add 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations' /v 'DWMFRAMEINTERVAL' /t REG_DWORD /d 15 /f *>$null
 
-    # Firewall: mo TCP/UDP 3389 tren moi profile (bao gom Tailscale)
+    # Cho phep local admin (khangmc/runneradmin) keo file qua SMB C$/D$ CHI tren mang noi bo Tailscale
+    reg add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' /v 'LocalAccountTokenFilterPolicy' /t REG_DWORD /d 1 /f *>$null
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('config', 'LanmanServer', 'start=', 'auto') 8)
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('start', 'LanmanServer') 8)
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('config', 'WinRM', 'start=', 'auto') 8)
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('start', 'WinRM') 8)
+
+    # Firewall: RDP 3389
     Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
     netsh advfirewall firewall set rule group="remote desktop" new enable=Yes *>$null
     if (-not (Get-NetFirewallRule -Name 'Allow-RDP-3389-TCP' -ErrorAction SilentlyContinue)) {
@@ -265,13 +301,13 @@ function Configure-PowerAndRdp {
         New-NetFirewallRule -Name 'Allow-RDP-3389-UDP' -DisplayName 'Allow RDP 3389 UDP' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 3389 -Profile Any -ErrorAction SilentlyContinue | Out-Null
     }
 
-    # Cau hinh tu khoi dong lai service RDP neu crash
-    Set-Service -Name TermService -StartupType Automatic -ErrorAction SilentlyContinue
-    sc.exe failure TermService reset= 0 actions= restart/3000/restart/3000/restart/3000 *>$null
+    # Cau hinh tu khoi dong lai TermService neu crash
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('config', 'TermService', 'start=', 'auto') 8)
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('failure', 'TermService', 'reset=', '0', 'actions=', 'restart/3000/restart/3000/restart/3000') 8)
 }
 
 # ------------------------------------------------------------------------------
-# 2. TAO USER & AUTO-LOGIN NHANH (PRE-CREATE PROFILE, KHONG CAN GOI 8GB)
+# 2. TAO USER, AUTO-LOGIN NHANH & AUTO MO DEFAULT APPS CHO FIREFOX
 # ------------------------------------------------------------------------------
 function Ensure-FastUserProfile([string]$userName) {
     try {
@@ -292,17 +328,78 @@ public static extern int CreateProfile(string pszUserSid, string pszUserName, Sy
                 Write-Host "[PROFILE] Da tao san profile cho $userName (login nhanh)." -ForegroundColor Green
                 return $true
             }
-        } else {
-            return $true
-        }
+        } else { return $true }
     } catch {
         Write-Host "[PROFILE] Bo qua pre-create profile: $($_.Exception.Message)" -ForegroundColor Gray
     }
     return $false
 }
 
+function Resolve-FirefoxDefaultAppsUri {
+    # Uu tien HKCU (registeredAppUser) roi toi HKLM (registeredAppMachine) theo tai lieu Microsoft Learn
+    foreach ($entry in @(
+        @{ Path = 'HKCU:\Software\RegisteredApplications'; Param = 'registeredAppUser' },
+        @{ Path = 'HKLM:\Software\RegisteredApplications'; Param = 'registeredAppMachine' }
+    )) {
+        if (Test-Path $entry.Path) {
+            $props = Get-ItemProperty -Path $entry.Path -ErrorAction SilentlyContinue
+            if ($props) {
+                $matchName = $props.PSObject.Properties |
+                    Where-Object { $_.Name -notlike 'PS*' -and $_.Name -match 'Firefox' } |
+                    Select-Object -ExpandProperty Name -First 1
+                if ($matchName) {
+                    $encoded = [Uri]::EscapeDataString($matchName)
+                    return "ms-settings:defaultapps?$($entry.Param)=$encoded"
+                }
+            }
+        }
+    }
+    return 'ms-settings:defaultapps'
+}
+
+function Install-FirefoxDefaultAppsStartupHook {
+    $script:firefoxUri = Resolve-FirefoxDefaultAppsUri
+    Set-Content -Path $firefoxUriFile -Value $script:firefoxUri -Encoding UTF8 -Force -ErrorAction SilentlyContinue
+
+    $startupDir = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp'
+    $helperPs1 = Join-Path $env:ProgramData 'open_firefox_default.ps1'
+    $launcherCmd = Join-Path $startupDir 'open_firefox_default.cmd'
+
+    $psBody = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$marker = Join-Path $env:LOCALAPPDATA '.firefox_default_opened'
+if (Test-Path $marker) { exit 0 }
+
+$uri = 'ms-settings:defaultapps'
+foreach ($entry in @(
+    @{ Path = 'HKCU:\Software\RegisteredApplications'; Param = 'registeredAppUser' },
+    @{ Path = 'HKLM:\Software\RegisteredApplications'; Param = 'registeredAppMachine' }
+)) {
+    if (Test-Path $entry.Path) {
+        $props = Get-ItemProperty -Path $entry.Path -ErrorAction SilentlyContinue
+        if ($props) {
+            $matchName = $props.PSObject.Properties |
+                Where-Object { $_.Name -notlike 'PS*' -and $_.Name -match 'Firefox' } |
+                Select-Object -ExpandProperty Name -First 1
+            if ($matchName) {
+                $uri = "ms-settings:defaultapps?$($entry.Param)=" + [Uri]::EscapeDataString($matchName)
+                break
+            }
+        }
+    }
+}
+
+Start-Sleep -Seconds 3
+Start-Process $uri
+Set-Content -Path $marker -Value (Get-Date -Format 'o') -Force
+'@
+    Set-Content -Path $helperPs1 -Value $psBody -Encoding UTF8 -Force -ErrorAction SilentlyContinue
+    $cmdBody = "@echo off`r`nstart `"`" /min powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$helperPs1`"`r`n"
+    Set-Content -Path $launcherCmd -Value $cmdBody -Encoding ASCII -Force -ErrorAction SilentlyContinue
+    Write-Host "[FIREFOX] Default Apps URI: $script:firefoxUri (se tu mo khi dang nhap RDP)" -ForegroundColor Cyan
+}
+
 function Enable-FastAutoLogin([string]$userName, [string]$userPass) {
-    # 1. Cau hinh AutoAdminLogon day du (dung Set-ItemProperty de xu ly an toan moi ky tu dac biet trong mat khau)
     $winlogonPs = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
     Set-ItemProperty -Path $winlogonPs -Name 'AutoAdminLogon' -Value '1' -Type String -Force -ErrorAction SilentlyContinue
     Set-ItemProperty -Path $winlogonPs -Name 'DefaultUserName' -Value $userName -Type String -Force -ErrorAction SilentlyContinue
@@ -311,7 +408,6 @@ function Enable-FastAutoLogin([string]$userName, [string]$userPass) {
     Set-ItemProperty -Path $winlogonPs -Name 'ForceAutoLogon' -Value '1' -Type String -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $winlogonPs -Name 'AutoLogonCount' -ErrorAction SilentlyContinue
 
-    # 2. Bo qua man hinh khoa, animation, legal notice & OOBE de vao thang Desktop
     $sysPolicy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     Set-ItemProperty -Path $sysPolicy -Name 'EnableFirstLogonAnimation' -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
     Set-ItemProperty -Path $sysPolicy -Name 'DisableCAD' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -324,26 +420,18 @@ function Enable-FastAutoLogin([string]$userName, [string]$userPass) {
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' /v 'DisableSoftLanding' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE' /v 'DisablePrivacyExperience' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v 'HideFirstRunExperience' /t REG_DWORD /d 1 /f *>$null
-
-    # 3. Tat tu mo Server Manager khi dang nhap (tang toc ro ret tren Windows Server)
     reg add 'HKLM\SOFTWARE\Microsoft\ServerManager' /v 'DoNotOpenServerManagerAtLogon' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\ServerManager' /v 'DoNotOpenAtLogon' /t REG_DWORD /d 1 /f *>$null
 
-    # 4. Xoa startup script cu neu ton tai
+    # Xoa startup cu neu con
     $oldStartup = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\khang_first_login.cmd'
     if (Test-Path $oldStartup) { Remove-Item $oldStartup -Force -ErrorAction SilentlyContinue }
 
-    # 5. Pre-create user profile de lan dang nhap RDP dau tien khong phai doi "Preparing Windows"
     $profileReady = Ensure-FastUserProfile $userName
 
-    # 6. Pre-tune Default & User registry hive cho giao dien nhe & khong delay
-    $hivesToTune = @(
-        @{ Path = 'C:\Users\Default\NTUSER.DAT'; Key = 'HKU\KhangDefaultTemp' }
-    )
+    $hivesToTune = @(@{ Path = 'C:\Users\Default\NTUSER.DAT'; Key = 'HKU\KhangDefaultTemp' })
     $userHive = "C:\Users\$userName\NTUSER.DAT"
-    if (Test-Path $userHive) {
-        $hivesToTune += @{ Path = $userHive; Key = 'HKU\KhangUserTemp' }
-    }
+    if (Test-Path $userHive) { $hivesToTune += @{ Path = $userHive; Key = 'HKU\KhangUserTemp' } }
     foreach ($h in $hivesToTune) {
         if (Test-Path $h.Path) {
             try {
@@ -351,6 +439,7 @@ function Enable-FastAutoLogin([string]$userName, [string]$userPass) {
                 if ($LASTEXITCODE -eq 0) {
                     reg add "$($h.Key)\Control Panel\Desktop" /v 'MenuShowDelay' /t REG_SZ /d '0' /f *>$null
                     reg add "$($h.Key)\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v 'VisualFXSetting' /t REG_DWORD /d 2 /f *>$null
+                    reg add "$($h.Key)\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v 'EnableTransparency' /t REG_DWORD /d 0 /f *>$null
                     reg add "$($h.Key)\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v 'SubscribedContent-338388Enabled' /t REG_DWORD /d 0 /f *>$null
                     reg add "$($h.Key)\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v 'SubscribedContent-310093Enabled' /t REG_DWORD /d 0 /f *>$null
                     reg add "$($h.Key)\Software\Microsoft\ServerManager" /v 'CheckedUnattendLaunchSetting' /t REG_DWORD /d 0 /f *>$null
@@ -363,14 +452,14 @@ function Enable-FastAutoLogin([string]$userName, [string]$userPass) {
         }
     }
 
-    if ($profileReady) {
-        $script:autoLoginStatus = 'Bat (Profile tao san + bo OOBE/LockScreen/ServerManager)'
+    $script:autoLoginStatus = if ($profileReady) {
+        'Bat (Profile tao san + 1 phien duy nhat + tat Transparency)'
     } else {
-        $script:autoLoginStatus = 'Bat (AutoAdminLogon + bo OOBE/LockScreen/ServerManager)'
+        'Bat (AutoAdminLogon + 1 phien duy nhat + tat Transparency)'
     }
 }
 
-Write-Host '[1/5] Cau hinh Power, RDP va Auto-Login nhanh...' -ForegroundColor Cyan
+Write-Host '[1/7] Cau hinh Power, Dich vu nen, RDP (1 phien) va Auto-Login nhanh...' -ForegroundColor Cyan
 Configure-PowerAndRdp
 
 $secPass = ConvertTo-SecureString $pass -AsPlainText -Force
@@ -380,7 +469,6 @@ foreach ($u in @($user, 'runneradmin')) {
         Set-LocalUser -Name $u -Password $secPass -PasswordNeverExpires $true -AccountNeverExpires -ErrorAction SilentlyContinue
     } else {
         New-LocalUser -Name $u -Password $secPass -PasswordNeverExpires -AccountNeverExpires -ErrorAction SilentlyContinue | Out-Null
-        # Fallback bang net user /add neu New-LocalUser that bai (vd policy mat khau)
         if (-not (Get-LocalUser -Name $u -ErrorAction SilentlyContinue)) {
             net user $u "$pass" /add /expires:never /active:yes *>$null
         }
@@ -390,44 +478,47 @@ foreach ($u in @($user, 'runneradmin')) {
     net user $u "$pass" /expires:never /active:yes *>$null
     net localgroup administrators $u /add *>$null
     net localgroup "Remote Desktop Users" $u /add *>$null
-
     $verifiedUser = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
     Write-Host ("[USER] {0} ready: {1}" -f $u, ([bool]$verifiedUser)) -ForegroundColor ($(if ($verifiedUser) { 'Green' } else { 'Red' }))
 }
 
 Enable-FastAutoLogin $user $pass
-Restart-Service TermService -Force -ErrorAction SilentlyContinue
+Install-FirefoxDefaultAppsStartupHook
+[void](Invoke-ProcessWithTimeout 'sc.exe' @('stop', 'TermService') 10)
+Start-Sleep -Seconds 1
+[void](Invoke-ProcessWithTimeout 'sc.exe' @('start', 'TermService') 10)
 Start-Sleep -Seconds 2
-$rdpReady = Test-LocalPort 3389
-Write-Host ("[1/5] RDP port 3389 listening: {0}" -f $rdpReady) -ForegroundColor Green
+Write-Host ("[1/7] RDP port 3389 listening: {0}" -f (Test-LocalPort 3389)) -ForegroundColor Green
 
 # ------------------------------------------------------------------------------
-# 3. TAILSCALE (CAI DAT, TOI UU CHONG ROT, WATCHDOG & RESET CUONG EP)
+# 3. TAILSCALE (RESCUE PATH 1 + SMB/WINRM/SSH CHI TREN INTERFACE TAILSCALE)
 # ------------------------------------------------------------------------------
 function Find-TailscaleExe {
-    foreach ($candidate in @(
-        "${Env:ProgramFiles}\Tailscale\tailscale.exe",
-        "${Env:ProgramFiles(x86)}\Tailscale\tailscale.exe"
-    )) {
+    foreach ($candidate in @("${Env:ProgramFiles}\Tailscale\tailscale.exe", "${Env:ProgramFiles(x86)}\Tailscale\tailscale.exe")) {
         if (Test-Path $candidate) { return $candidate }
     }
     return $null
 }
 
 function Apply-TailscaleHardening {
-    # Tu dong khoi dong lai Tailscale service khi bi crash
-    Set-Service -Name 'Tailscale' -StartupType Automatic -ErrorAction SilentlyContinue
-    sc.exe failure Tailscale reset= 0 actions= restart/5000/restart/5000/restart/5000 *>$null
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('config', 'Tailscale', 'start=', 'auto') 8)
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('failure', 'Tailscale', 'reset=', '0', 'actions=', 'restart/5000/restart/5000/restart/5000') 8)
 
-    # Mo cong UDP 41641 de ket noi truc tiep (giam phu thuoc DERP)
     if (-not (Get-NetFirewallRule -Name 'Allow-Tailscale-UDP-41641' -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -Name 'Allow-Tailscale-UDP-41641' -DisplayName 'Allow Tailscale UDP 41641' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 41641 -Profile Any -ErrorAction SilentlyContinue | Out-Null
     }
-    if (-not (Get-NetFirewallRule -Name 'Allow-Tailscale-Interface-RDP' -ErrorAction SilentlyContinue)) {
-        New-NetFirewallRule -Name 'Allow-Tailscale-Interface-RDP' -DisplayName 'Allow RDP on Tailscale' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3389 -InterfaceAlias 'Tailscale' -Profile Any -ErrorAction SilentlyContinue | Out-Null
+    # Chi mo RDP/SMB/WinRM/SSH inbound qua interface Tailscale (an toan, khong lo ra internet cong khai)
+    foreach ($rule in @(
+        @{ Name = 'Allow-TS-RDP-3389'; Port = 3389; Proto = 'TCP'; Desc = 'Allow RDP on Tailscale' },
+        @{ Name = 'Allow-TS-SMB-445'; Port = 445; Proto = 'TCP'; Desc = 'Allow SMB on Tailscale only' },
+        @{ Name = 'Allow-TS-WinRM-5985'; Port = 5985; Proto = 'TCP'; Desc = 'Allow WinRM on Tailscale only' },
+        @{ Name = 'Allow-TS-SSH-22'; Port = 22; Proto = 'TCP'; Desc = 'Allow SSH on Tailscale only' }
+    )) {
+        if (-not (Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue)) {
+            New-NetFirewallRule -Name $rule.Name -DisplayName $rule.Desc -Direction Inbound -Action Allow -Protocol $rule.Proto -LocalPort $rule.Port -InterfaceAlias 'Tailscale' -Profile Any -ErrorAction SilentlyContinue | Out-Null
+        }
     }
 
-    # Chuyen card Tailscale sang Private de Firewall khong chan RDP
     try {
         Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like '*Tailscale*' } | ForEach-Object {
             if ($_.NetworkCategory -ne 'Private') {
@@ -456,9 +547,7 @@ function Stop-TailscaleServiceSafe {
 }
 
 function Update-TailscaleStatus {
-    if (-not $script:tsExe -or -not (Test-Path $script:tsExe)) {
-        $script:tsExe = Find-TailscaleExe
-    }
+    if (-not $script:tsExe -or -not (Test-Path $script:tsExe)) { $script:tsExe = Find-TailscaleExe }
     $svc = Get-Service -Name 'Tailscale' -ErrorAction SilentlyContinue
     if (-not $svc -or $svc.Status -ne 'Running') {
         $script:tsState = if ($svc) { "Service:$($svc.Status)" } else { 'ServiceMissing' }
@@ -470,33 +559,21 @@ function Update-TailscaleStatus {
         $script:tsOnline = $false
         return $false
     }
-
     $res = Invoke-ProcessWithTimeout $script:tsExe @('status', '--json') 12
     if ($res.TimedOut -or $res.ExitCode -ne 0 -or -not $res.StdOut) {
         $script:tsState = if ($res.TimedOut) { 'StatusTimeout' } else { 'StatusError' }
         $script:tsOnline = $false
         return $false
     }
-
     try {
         $st = $res.StdOut | ConvertFrom-Json -ErrorAction Stop
         $script:tsState = if ($st.BackendState) { [string]$st.BackendState } else { 'Unknown' }
         $script:tsOnline = [bool]($st.Self -and $st.Self.Online)
-        if ($st.Self -and $st.Self.HostName) {
-            $script:tsHostname = [string]$st.Self.HostName
-        }
-        if ($st.Self -and $st.Self.DNSName) {
-            $script:tsDnsName = ([string]$st.Self.DNSName).TrimEnd('.')
-        }
+        if ($st.Self -and $st.Self.HostName) { $script:tsHostname = [string]$st.Self.HostName }
+        if ($st.Self -and $st.Self.DNSName) { $script:tsDnsName = ([string]$st.Self.DNSName).TrimEnd('.') }
         if ($st.TailscaleIPs) {
             $v4 = $st.TailscaleIPs | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' } | Select-Object -First 1
             if ($v4) { $script:tsIp = [string]$v4 }
-        }
-        if ($script:tsIp -notmatch '^\d+\.\d+\.\d+\.\d+$') {
-            $ipRes = Invoke-ProcessWithTimeout $script:tsExe @('ip', '-4') 8
-            if (-not $ipRes.TimedOut -and $ipRes.StdOut.Trim() -match '^\d+\.\d+\.\d+\.\d+$') {
-                $script:tsIp = $ipRes.StdOut.Trim()
-            }
         }
         return ($script:tsState -eq 'Running' -and $script:tsOnline -and ($script:tsIp -match '^\d+\.\d+\.\d+\.\d+$'))
     } catch {
@@ -507,75 +584,36 @@ function Update-TailscaleStatus {
 }
 
 function Reset-Tailscale([string]$mode = 'soft', [string]$reason = 'manual') {
-    # mode: 'soft' (up lai khong xoa state), 'hard' (restart service + up --reset), 'wipe' (backup & xoa state roi auth lai)
-    if (-not $tsKey -and $mode -eq 'wipe') {
-        return [PSCustomObject]@{ Ok = $false; Detail = 'Khong co TAILSCALE_KEY de auth lai o che do wipe.' }
-    }
     $script:tsExe = Find-TailscaleExe
-    if (-not $script:tsExe) {
-        return [PSCustomObject]@{ Ok = $false; Detail = 'Khong tim thay tailscale.exe.' }
-    }
-
+    if (-not $script:tsExe) { return [PSCustomObject]@{ Ok = $false; Detail = 'Khong tim thay tailscale.exe.' } }
     $script:tsResetCount++
     Write-Host "[TAILSCALE] Reset ($mode) - ly do: $reason (lan #$script:tsResetCount)..." -ForegroundColor Yellow
-
-    $statePath = Join-Path $env:ProgramData 'Tailscale\server-state.conf'
-    $stateBackup = Join-Path $tempWork 'server-state.conf.bak'
-    $backedUp = $false
 
     try {
         if ($mode -eq 'soft') {
             [void](Wait-TailscaleServiceRunning 15)
             [void](Invoke-ProcessWithTimeout $script:tsExe @('up', '--unattended', '--accept-routes') 25)
         } else {
-            # Dung tailscale co timeout va kill tien trinh bi treo
             [void](Invoke-ProcessWithTimeout $script:tsExe @('down') 10)
             Stop-TailscaleServiceSafe
-
-            if ($mode -eq 'wipe' -and (Test-Path $statePath)) {
-                Copy-Item $statePath $stateBackup -Force -ErrorAction SilentlyContinue
-                $backedUp = Test-Path $stateBackup
-                Remove-Item $statePath -Force -ErrorAction SilentlyContinue
-            }
-
             if (-not (Wait-TailscaleServiceRunning 30)) {
                 return [PSCustomObject]@{ Ok = $false; Detail = 'Khong khoi dong lai duoc service Tailscale.' }
             }
             Start-Sleep -Seconds 2
-
             $upArgs = @('up')
             if ($tsKey) { $upArgs += "--authkey=$tsKey" }
-            $upArgs += "--hostname=$tsRequestedHostname"
-            $upArgs += '--unattended'
-            $upArgs += '--accept-routes'
-            $upArgs += '--reset'
-
-            $upRes = Invoke-ProcessWithTimeout $script:tsExe $upArgs 45
-            if ($upRes.TimedOut -or $upRes.ExitCode -ne 0) {
-                # Neu wipe that bai (vd authkey dung 1 lan), khoi phuc state cu ngay
-                if ($backedUp -and (Test-Path $stateBackup)) {
-                    Stop-TailscaleServiceSafe
-                    Copy-Item $stateBackup $statePath -Force -ErrorAction SilentlyContinue
-                    [void](Wait-TailscaleServiceRunning 20)
-                    [void](Invoke-ProcessWithTimeout $script:tsExe @('up', '--unattended', '--accept-routes') 25)
-                }
-            }
+            $upArgs += @("--hostname=$tsRequestedHostname", '--unattended', '--accept-routes', '--reset')
+            [void](Invoke-ProcessWithTimeout $script:tsExe $upArgs 45)
         }
-
         Apply-TailscaleHardening
-        $ok = $false
+        Tune-ProcessPriorities
         for ($i = 0; $i -lt 15; $i++) {
             Start-Sleep -Seconds 2
             if (Update-TailscaleStatus) {
-                $ok = $true
-                break
+                return [PSCustomObject]@{ Ok = $true; Detail = "IP=$script:tsIp | Host=$script:tsHostname" }
             }
         }
-
-        if ($ok) {
-            return [PSCustomObject]@{ Ok = $true; Detail = "IP=$script:tsIp | Host=$script:tsHostname | Online=True" }
-        }
-        return [PSCustomObject]@{ Ok = $false; Detail = "State=$script:tsState | Online=$script:tsOnline | IP=$script:tsIp" }
+        return [PSCustomObject]@{ Ok = $false; Detail = "State=$script:tsState | Online=$script:tsOnline" }
     } catch {
         return [PSCustomObject]@{ Ok = $false; Detail = $_.Exception.Message }
     }
@@ -583,93 +621,136 @@ function Reset-Tailscale([string]$mode = 'soft', [string]$reason = 'manual') {
 
 function Install-And-Start-Tailscale {
     if (-not $tsKey) {
-        Write-Host '[2/5] Khong co TAILSCALE_KEY, bo qua Tailscale.' -ForegroundColor Yellow
+        Write-Host '[2/7] Khong co TAILSCALE_KEY, bo qua Tailscale.' -ForegroundColor Yellow
         $script:tsState = 'NoKey'
         return
     }
-
-    Write-Host '[2/5] Dang tai va cai dat Tailscale...' -ForegroundColor Cyan
-    $msiPath = Join-Path $tempWork 'tailscale-setup.msi'
+    Write-Host '[2/7] Dang tai va cai dat Tailscale...' -ForegroundColor Cyan
+    $msiPath = Join-Path $stateDir 'tailscale-setup.msi'
     $downloaded = $false
     for ($try = 1; $try -le 3; $try++) {
         try {
             Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' -OutFile $msiPath -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
-            if ((Test-Path $msiPath) -and ((Get-Item $msiPath).Length -gt 10MB)) {
-                $downloaded = $true
-                break
-            }
-        } catch {
-            Start-Sleep -Seconds (3 * $try)
-        }
+            if ((Test-Path $msiPath) -and ((Get-Item $msiPath).Length -gt 10MB)) { $downloaded = $true; break }
+        } catch { Start-Sleep -Seconds (3 * $try) }
     }
-    if (-not $downloaded) {
-        Write-Host '[2/5] Loi tai Tailscale MSI.' -ForegroundColor Yellow
-        $script:tsState = 'DownloadFailed'
-        return
-    }
+    if (-not $downloaded) { $script:tsState = 'DownloadFailed'; return }
 
     Start-Process msiexec.exe -ArgumentList "/i `"$msiPath`" /qn /norestart" -Wait
     Remove-Item $msiPath -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 3
-
     $script:tsExe = Find-TailscaleExe
-    if (-not $script:tsExe) {
-        Write-Host '[2/5] Khong tim thay tailscale.exe sau khi cai.' -ForegroundColor Yellow
-        $script:tsState = 'ExeMissing'
-        return
-    }
+    if (-not $script:tsExe) { $script:tsState = 'ExeMissing'; return }
 
     Apply-TailscaleHardening
     [void](Wait-TailscaleServiceRunning 30)
-
-    $upArgs = @(
-        'up',
-        "--authkey=$tsKey",
-        "--hostname=$tsRequestedHostname",
-        '--unattended',
-        '--accept-routes',
-        '--reset'
-    )
+    $upArgs = @('up', "--authkey=$tsKey", "--hostname=$tsRequestedHostname", '--unattended', '--accept-routes', '--reset')
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         [void](Invoke-ProcessWithTimeout $script:tsExe $upArgs 45)
         Apply-TailscaleHardening
         for ($i = 0; $i -lt 15; $i++) {
             Start-Sleep -Seconds 2
             if (Update-TailscaleStatus) {
-                Write-Host "[2/5] Tailscale da ket noi thanh cong!" -ForegroundColor Green
+                Write-Host '[2/7] Tailscale da ket noi thanh cong!' -ForegroundColor Green
                 return
             }
         }
-        if ($attempt -eq 1) {
-            Write-Host '[2/5] Tailscale chua online, thu restart service va ket noi lai...' -ForegroundColor Yellow
-            try { Restart-Service -Name 'Tailscale' -Force -ErrorAction SilentlyContinue } catch {}
-            Start-Sleep -Seconds 3
-        }
+        if ($attempt -eq 1) { Stop-TailscaleServiceSafe; [void](Wait-TailscaleServiceRunning 20) }
     }
-    Write-Host "[2/5] Tailscale trang thai hien tai: $script:tsState (se tiep tuc tu phuc hoi trong watchdog)." -ForegroundColor Yellow
+    Write-Host "[2/7] Tailscale trang thai hien tai: $script:tsState" -ForegroundColor Yellow
 }
 
 Install-And-Start-Tailscale
 
 # ------------------------------------------------------------------------------
-# 4. BORE TCP TUNNEL (SUA LOI KHONG LAY DUOC PORT + AUTO RECONNECT)
+# 4. WINDOWS OPENSSH SERVER (RESCUE PATH 3 BASE - MAC DINH CHI MO TREN TAILSCALE)
+# ------------------------------------------------------------------------------
+function Install-And-Start-OpenSSH {
+    Write-Host '[3/7] Dang cau hinh Windows OpenSSH Server (port 22)...' -ForegroundColor Cyan
+    $sshdSvc = Get-Service -Name 'sshd' -ErrorAction SilentlyContinue
+    if (-not $sshdSvc) {
+        try {
+            $cap = Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' -ErrorAction Stop
+        } catch {
+            Write-Host '[SSH] Fallback tai OpenSSH-Win64.zip...' -ForegroundColor Gray
+            try {
+                $sshZip = Join-Path $stateDir 'openssh.zip'
+                Invoke-WebRequest -Uri 'https://github.com/PowerShell/Win32-OpenSSH/releases/latest/download/OpenSSH-Win64.zip' -OutFile $sshZip -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+                $sshDest = "${Env:ProgramFiles}\OpenSSH"
+                if (Test-Path $sshDest) { Remove-Item $sshDest -Recurse -Force -ErrorAction SilentlyContinue }
+                Expand-Archive -Path $sshZip -DestinationPath "${Env:ProgramFiles}" -Force
+                if (Test-Path "${Env:ProgramFiles}\OpenSSH-Win64") {
+                    Rename-Item -Path "${Env:ProgramFiles}\OpenSSH-Win64" -NewName 'OpenSSH' -Force -ErrorAction SilentlyContinue
+                }
+                Remove-Item $sshZip -Force -ErrorAction SilentlyContinue
+                if (Test-Path "$sshDest\install-sshd.ps1") {
+                    [void](Invoke-ProcessWithTimeout 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$sshDest\install-sshd.ps1") 30)
+                }
+                if (Test-Path "$sshDest\FixHostFilePermissions.ps1") {
+                    [void](Invoke-ProcessWithTimeout 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$sshDest\FixHostFilePermissions.ps1", '-Confirm:$false') 30)
+                }
+            } catch {
+                Write-Host "[SSH] Loi cai OpenSSH: $($_.Exception.Message)" -ForegroundColor Yellow
+                return
+            }
+        }
+    }
+
+    # Cau hinh sshd_config + default shell PowerShell
+    $sshDataDir = Join-Path $env:ProgramData 'ssh'
+    New-Item -ItemType Directory -Path $sshDataDir -Force | Out-Null
+    $sshdCfg = Join-Path $sshDataDir 'sshd_config'
+    $pwAuth = if ($sshPubKey) { 'no' } else { 'yes' }
+    $cfgLines = @(
+        'Port 22',
+        'AllowTcpForwarding yes',
+        'PubkeyAuthentication yes',
+        "PasswordAuthentication $pwAuth",
+        'Subsystem sftp sftp-server.exe',
+        'Match Group administrators',
+        '       AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys'
+    )
+    Set-Content -Path $sshdCfg -Value ($cfgLines -join "`r`n") -Encoding ASCII -Force -ErrorAction SilentlyContinue
+
+    if ($sshPubKey) {
+        $authFile = Join-Path $sshDataDir 'administrators_authorized_keys'
+        Set-Content -Path $authFile -Value $sshPubKey -Encoding ASCII -Force
+        icacls.exe $authFile /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" *>$null
+    }
+
+    $pwshPath = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+    if ($pwshPath) {
+        New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force -ErrorAction SilentlyContinue | Out-Null
+        Set-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name 'DefaultShell' -Value $pwshPath -Force -ErrorAction SilentlyContinue
+    }
+
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('config', 'sshd', 'start=', 'auto') 8)
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('failure', 'sshd', 'reset=', '0', 'actions=', 'restart/5000/restart/5000/restart/5000') 8)
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('stop', 'sshd') 8)
+    Start-Sleep -Seconds 1
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('start', 'sshd') 10)
+    Start-Sleep -Seconds 2
+    $script:sshReady = Test-LocalPort 22
+    Write-Host ("[3/7] OpenSSH port 22 listening: {0} (Key-only public: {1})" -f $script:sshReady, ([bool]$sshPubKey)) -ForegroundColor Green
+}
+
+Install-And-Start-OpenSSH
+
+# ------------------------------------------------------------------------------
+# 5. MULTI-LAYER TUNNELS: BORE + NGROK (OPTIONAL) + CLOUDFLARE QUICK TUNNEL
 # ------------------------------------------------------------------------------
 function Ensure-BoreBinary {
-    New-Item -ItemType Directory -Path $script:boreDir -Force | Out-Null
-    # Tranh Windows Defender xoa nham bore.exe (issue ekzhang/bore#176)
-    try { Add-MpPreference -ExclusionPath $script:boreDir -ErrorAction SilentlyContinue } catch {}
-    if (Test-Path $script:boreExe) { return $true }
-    $zipPath = Join-Path $tempWork 'bore.zip'
+    New-Item -ItemType Directory -Path $boreDir -Force | Out-Null
+    try { Add-MpPreference -ExclusionPath $boreDir -ErrorAction SilentlyContinue } catch {}
+    if (Test-Path $boreExe) { return $true }
+    $zipPath = Join-Path $stateDir 'bore.zip'
     for ($try = 1; $try -le 3; $try++) {
         try {
             Invoke-WebRequest -Uri 'https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip' -OutFile $zipPath -UseBasicParsing -TimeoutSec 45 -ErrorAction Stop
-            Expand-Archive -Path $zipPath -DestinationPath $script:boreDir -Force
+            Expand-Archive -Path $zipPath -DestinationPath $boreDir -Force
             Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-            if (Test-Path $script:boreExe) { return $true }
-        } catch {
-            Write-Host "[BORE] Loi tai/giai nen bore.zip (lan $try): $($_.Exception.Message)" -ForegroundColor Yellow
-            Start-Sleep -Seconds (2 * $try)
-        }
+            if (Test-Path $boreExe) { return $true }
+        } catch { Start-Sleep -Seconds (2 * $try) }
     }
     return $false
 }
@@ -677,83 +758,48 @@ function Ensure-BoreBinary {
 function Parse-BorePortFromLogs {
     $combined = (Strip-Ansi (Read-SharedFile $boreOutLog)) + "`n" + (Strip-Ansi (Read-SharedFile $boreErrLog))
     if (-not $combined) { return $null }
-    # Chi bat dung dong bao thanh cong (tranh bat nham 'could not connect to bore.pub:7835')
     if ($combined -match 'listening\s+at\s+[^\s:]+:(\d{2,5})') {
-        $p = $Matches[1]
-        if ($p -ne '7835') { return $p }
+        if ($Matches[1] -ne '7835') { return $Matches[1] }
     }
     if ($combined -match 'remote_port["\s:=]+(\d{2,5})') {
-        $p = $Matches[1]
-        if ($p -ne '7835') { return $p }
+        if ($Matches[1] -ne '7835') { return $Matches[1] }
     }
     return $null
 }
 
 function Stop-BoreTunnel {
     if ($script:boreProc) {
-        try {
-            if (-not $script:boreProc.HasExited) {
-                $script:boreProc.Kill()
-                $script:boreProc.WaitForExit(3000) | Out-Null
-            }
-        } catch {}
+        try { if (-not $script:boreProc.HasExited) { $script:boreProc.Kill() } } catch {}
         $script:boreProc = $null
     }
     Get-Process -Name 'bore' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-function Start-BoreTunnel {
-    param(
-        [string]$preferredPort = '',
-        [int]$MaxRandomAttempts = 3,
-        [int]$WaitSeconds = 18
-    )
-    if (-not (Ensure-BoreBinary)) {
-        return [PSCustomObject]@{ Ok = $false; Port = $null; Detail = 'Khong tai duoc bore.exe (hoac bi Defender chan)' }
-    }
-
-    # Danh sach lan thu: thu port cu truoc (neu co), sau do chuyen sang port ngau nhien (--port 0)
+function Start-BoreTunnel([string]$preferredPort = '', [int]$MaxRandomAttempts = 2, [int]$WaitSeconds = 12) {
+    if (-not (Ensure-BoreBinary)) { return [PSCustomObject]@{ Ok = $false; Detail = 'Khong tai duoc bore.exe' } }
     $attempts = @()
     if ($preferredPort -match '^\d{2,5}$' -and $preferredPort -ne '7835') { $attempts += $preferredPort }
     for ($k = 0; $k -lt $MaxRandomAttempts; $k++) { $attempts += '' }
 
-    $oldNoColor = $env:NO_COLOR
-    $oldRustLog = $env:RUST_LOG
-    $env:NO_COLOR = '1'
-    $env:RUST_LOG = 'info'
-
+    $oldNoColor = $env:NO_COLOR; $oldRustLog = $env:RUST_LOG
+    $env:NO_COLOR = '1'; $env:RUST_LOG = 'info'
     $lastErr = ''
     try {
         foreach ($tryPort in $attempts) {
             Stop-BoreTunnel
             Remove-Item $boreOutLog, $boreErrLog -Force -ErrorAction SilentlyContinue
-
             $argList = @('local', '3389', '--local-host', '127.0.0.1', '--to', 'bore.pub')
-            if ($tryPort) {
-                $argList += @('--port', $tryPort)
-            }
-
+            if ($tryPort) { $argList += @('--port', $tryPort) }
             try {
-                $script:boreProc = Start-Process -FilePath $script:boreExe `
-                    -ArgumentList $argList `
-                    -RedirectStandardOutput $boreOutLog `
-                    -RedirectStandardError $boreErrLog `
-                    -PassThru `
-                    -NoNewWindow `
-                    -ErrorAction Stop
-            } catch {
-                $lastErr = $_.Exception.Message
-                Start-Sleep -Seconds 2
-                continue
-            }
+                $script:boreProc = Start-Process -FilePath $boreExe -ArgumentList $argList -RedirectStandardOutput $boreOutLog -RedirectStandardError $boreErrLog -PassThru -NoNewWindow -ErrorAction Stop
+            } catch { $lastErr = $_.Exception.Message; continue }
 
             for ($i = 0; $i -lt $WaitSeconds; $i++) {
                 Start-Sleep -Seconds 1
                 if ($script:boreProc -and $script:boreProc.HasExited) {
-                    $raw = (Strip-Ansi (Read-SharedFile $boreOutLog)) + ' ' + (Strip-Ansi (Read-SharedFile $boreErrLog))
-                    $raw = ($raw -replace '\s+', ' ').Trim()
-                    if ($raw.Length -gt 180) { $raw = $raw.Substring(0, 180) }
-                    $lastErr = if ($raw) { $raw } else { "bore exited (code $($script:boreProc.ExitCode))" }
+                    $raw = ((Strip-Ansi (Read-SharedFile $boreOutLog)) + ' ' + (Strip-Ansi (Read-SharedFile $boreErrLog)) -replace '\s+', ' ').Trim()
+                    if ($raw.Length -gt 160) { $raw = $raw.Substring(0, 160) }
+                    $lastErr = if ($raw) { $raw } else { "exit=$($script:boreProc.ExitCode)" }
                     break
                 }
                 $foundPort = Parse-BorePortFromLogs
@@ -763,282 +809,276 @@ function Start-BoreTunnel {
                     return [PSCustomObject]@{ Ok = $true; Port = $foundPort; Detail = "bore.pub:$foundPort" }
                 }
             }
-            Start-Sleep -Seconds 2
         }
     } finally {
-        $env:NO_COLOR = $oldNoColor
-        $env:RUST_LOG = $oldRustLog
+        $env:NO_COLOR = $oldNoColor; $env:RUST_LOG = $oldRustLog
     }
-
     $script:borePort = $null
-    return [PSCustomObject]@{ Ok = $false; Port = $null; Detail = if ($lastErr) { $lastErr } else { 'Timeout khi cho cong bore.pub' } }
+    return [PSCustomObject]@{ Ok = $false; Detail = if ($lastErr) { $lastErr } else { 'Timeout bore.pub' } }
 }
 
-Write-Host '[3/5] Dang khoi dong Bore TCP Tunnel...' -ForegroundColor Cyan
-$boreStartRes = Start-BoreTunnel ''
+function Stop-NgrokTunnel {
+    if ($script:ngrokProc) {
+        try { if (-not $script:ngrokProc.HasExited) { $script:ngrokProc.Kill() } } catch {}
+        $script:ngrokProc = $null
+    }
+    Get-Process -Name 'ngrok' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+function Start-NgrokTunnel {
+    if (-not $ngrokToken) { return }
+    Stop-NgrokTunnel
+    New-Item -ItemType Directory -Path $ngrokDir -Force | Out-Null
+    if (-not (Test-Path $ngrokExe)) {
+        try {
+            $ngZip = Join-Path $stateDir 'ngrok.zip'
+            Invoke-WebRequest -Uri 'https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip' -OutFile $ngZip -UseBasicParsing -TimeoutSec 45 -ErrorAction Stop
+            Expand-Archive -Path $ngZip -DestinationPath $ngrokDir -Force
+            Remove-Item $ngZip -Force -ErrorAction SilentlyContinue
+        } catch {
+            Write-Host "[NGROK] Loi tai ngrok: $($_.Exception.Message)" -ForegroundColor Yellow
+            return
+        }
+    }
+    $targetPort = if ($sshPubKey -and $script:sshReady) { '22' } else { '3389' }
+    [void](Invoke-ProcessWithTimeout $ngrokExe @('config', 'add-authtoken', $ngrokToken) 15)
+    try {
+        $script:ngrokProc = Start-Process -FilePath $ngrokExe -ArgumentList @('tcp', $targetPort, '--log=stdout') -PassThru -WindowStyle Hidden -ErrorAction Stop
+        for ($i = 0; $i -lt 12; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+                $tResp = Invoke-RestMethod -Uri 'http://127.0.0.1:4040/api/tunnels' -TimeoutSec 3 -ErrorAction Stop
+                $pubUrl = ($tResp.tunnels | Select-Object -First 1).public_url
+                if ($pubUrl) {
+                    $script:ngrokAddr = "$pubUrl (port $targetPort)"
+                    Write-Host "[NGROK] San sang (target port $targetPort)!" -ForegroundColor Green
+                    return
+                }
+            } catch {}
+        }
+    } catch {}
+}
+
+function Stop-CloudflaredTunnel {
+    if ($script:cfProc) {
+        try { if (-not $script:cfProc.HasExited) { $script:cfProc.Kill() } } catch {}
+        $script:cfProc = $null
+    }
+    Get-Process -Name 'cloudflared' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+function Start-CloudflaredSshTunnel {
+    # Chi tu dong mo tunnel SSH cong khai khi da cau hinh SSH_PUBLIC_KEY (chong brute-force)
+    if (-not $sshPubKey -or -not $script:sshReady) { return }
+    Stop-CloudflaredTunnel
+    New-Item -ItemType Directory -Path $cfDir -Force | Out-Null
+    if (-not (Test-Path $cfExe)) {
+        try {
+            Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' -OutFile $cfExe -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        } catch {
+            Write-Host "[CLOUDFLARED] Loi tai cloudflared: $($_.Exception.Message)" -ForegroundColor Yellow
+            return
+        }
+    }
+    Remove-Item $cfLog -Force -ErrorAction SilentlyContinue
+    try {
+        $script:cfProc = Start-Process -FilePath $cfExe -ArgumentList @('tunnel', '--no-autoupdate', '--url', 'tcp://127.0.0.1:22') -RedirectStandardError $cfLog -RedirectStandardOutput (Join-Path $stateDir 'cf_out.tmp') -PassThru -NoNewWindow -ErrorAction Stop
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Seconds 1
+            $txt = Read-SharedFile $cfLog
+            if ($txt -match '(https://[a-z0-9\-]+\.trycloudflare\.com)') {
+                $script:cfUrl = $Matches[1]
+                Write-Host '[CLOUDFLARED] Quick SSH tunnel da san sang!' -ForegroundColor Green
+                return
+            }
+            if ($script:cfProc.HasExited) { break }
+        }
+    } catch {}
+}
+
+Write-Host '[4/7] Dang khoi dong cac kenh Tunnel du phong (Bore / ngrok / cloudflared)...' -ForegroundColor Cyan
+$boreStartRes = Start-BoreTunnel '' 1 10
 if ($boreStartRes.Ok) {
-    Write-Host '[3/5] Bore da san sang!' -ForegroundColor Green
+    Write-Host '[4/7] Bore san sang!' -ForegroundColor Green
 } else {
-    Write-Host "[3/5] Bore chua lay duoc cong: $($boreStartRes.Detail)" -ForegroundColor Yellow
+    Write-Host "[4/7] Bore tam chua ket noi: $($boreStartRes.Detail)" -ForegroundColor Yellow
+}
+Start-NgrokTunnel
+Start-CloudflaredSshTunnel
+
+# ------------------------------------------------------------------------------
+# 6. KHOI DONG TELEGRAM BOT DOC LAP (ABOVENORMAL PRIORITY) + GUI TIN STARTUP
+# ------------------------------------------------------------------------------
+function Start-TelegramBotDaemon {
+    if (-not $tgToken -or -not $tgChatId) { return }
+    $botScript = Join-Path $scriptDir 'tg_bot.ps1'
+    if (-not (Test-Path $botScript)) {
+        Write-Host '[BOT] Khong tim thay tg_bot.ps1!' -ForegroundColor Yellow
+        return
+    }
+    Remove-Item $stopBotFlag -Force -ErrorAction SilentlyContinue
+
+    $env:STATE_DIR = $stateDir
+    $env:RESOLVED_RDP_PASS = $pass
+    $env:RESOLVED_TS_KEY = $tsKey
+    $env:TS_HOSTNAME_CLEAN = $tsRequestedHostname
+    $env:SESSION_START_UNIX = [string]$sessionStartUnix
+    $env:SESSION_END_UNIX = [string]$sessionEndUnix
+
+    $pwshPath = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+    if (-not $pwshPath) { $pwshPath = 'pwsh' }
+    $script:botProc = Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $botScript) -PassThru -WindowStyle Hidden
+    try { $script:botProc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::AboveNormal } catch {}
+    Write-Host ("[5/7] Telegram Bot daemon da chay rieng (PID={0}, AboveNormal)." -f $script:botProc.Id) -ForegroundColor Green
 }
 
-# ------------------------------------------------------------------------------
-# 5. GUI THONG TIN PHIEN QUA TELEGRAM (KHONG GHI RA FILE TXT / KHONG IN SECRET)
-# ------------------------------------------------------------------------------
-function Build-StartupTelegramMessage {
-    $tsLine = if ($script:tsIp -match '^\d+\.\d+\.\d+\.\d+$') {
-        "<code>$(Escape-Html $script:tsIp)</code>"
-    } else {
-        Escape-Html "$script:tsIp ($script:tsState)"
-    }
-    $dnsLine = if ($script:tsDnsName) { "`n• <b>Tailscale DNS:</b> <code>$(Escape-Html $script:tsDnsName)</code>" } else { '' }
-    $boreLine = if ($script:borePort) {
-        "<code>bore.pub:$(Escape-Html $script:borePort)</code>"
-    } else {
-        "Chua ket noi ($(Escape-Html $boreStartRes.Detail))"
-    }
+Save-SharedStatus
+Tune-ProcessPriorities
+Start-TelegramBotDaemon
 
-    return @"
-<b>MAY AO WINDOWS RDP DA SAN SANG</b>
+if ($tgToken -and $tgChatId) {
+    $tsLine = if ($script:tsIp -match '^\d+\.\d+\.\d+\.\d+$') { "<code>$(Escape-Html $script:tsIp)</code>" } else { Escape-Html "$script:tsIp ($script:tsState)" }
+    $dnsLine = if ($script:tsDnsName) { "`n• <b>Tailscale DNS:</b> <code>$(Escape-Html $script:tsDnsName)</code>" } else { '' }
+    $boreLine = if ($script:borePort) { "<code>bore.pub:$(Escape-Html $script:borePort)</code>" } else { "Offline ($(Escape-Html $boreStartRes.Detail))" }
+    $ngrokLine = if ($script:ngrokAddr) { "`n• <b>ngrok:</b> <code>$(Escape-Html $script:ngrokAddr)</code>" } else { '' }
+    $cfLine = if ($script:cfUrl) { "`n• <b>Cloudflare SSH:</b> <code>$(Escape-Html $script:cfUrl)</code>" } else { '' }
+    $sshNote = if ($script:sshReady) {
+        if ($sshPubKey) { 'Port 22 (SSH Key only)' } else { 'Port 22 (chi mo noi bo Tailscale)' }
+    } else { 'Chua bat' }
+    $bakNote = if ($autoBackupMin -gt 0) { "Tu dong moi $autoBackupMin phut" } else { 'Thu cong (/backup_now)' }
+
+    $startupMsg = @"
+<b>MAY AO WINDOWS RDP DA SAN SANG (5-LAYER RESCUE)</b>
 
 • <b>Phien thu:</b> #$runNumber (Run ID: <code>$runId</code>)
 • <b>Repo:</b> <code>$(Escape-Html $repoName)</code>
 • <b>Bat dau:</b> <code>$startVnStr</code> (UTC+7)
 • <b>Het 6 tieng:</b> <code>$endVnStr</code> (UTC+7)
 
-<b>THONG TIN DANG NHAP</b>
+<b>THONG TIN KET NOI</b>
 • <b>User:</b> <code>$(Escape-Html $user)</code> (du phong: <code>runneradmin</code>)
 • <b>Mat khau:</b> <code>$(Escape-Html $pass)</code>
 • <b>Tailscale IP:</b> $tsLine
-• <b>Tailscale Hostname:</b> <code>$(Escape-Html $script:tsHostname)</code>$dnsLine
-• <b>Bore TCP:</b> $boreLine
+• <b>Tailscale Host:</b> <code>$(Escape-Html $script:tsHostname)</code>$dnsLine
+• <b>SMB/WinRM (chi Tailscale):</b> <code>\\$(Escape-Html $script:tsIp)\c$</code> | port <code>5985</code>
+• <b>OpenSSH:</b> $sshNote
+• <b>Bore TCP:</b> $boreLine$ngrokLine$cfLine
 • <b>Auto-Login:</b> $(Escape-Html $script:autoLoginStatus)
-• <b>Cong RDP 3389:</b> $(if (Test-LocalPort 3389) { 'Dang nghe' } else { 'Can kiem tra' })
+• <b>Firefox Default Apps:</b> <code>$(Escape-Html $script:firefoxUri)</code> (tu mo khi login)
+• <b>ChatGPT (9PLM9XGG6VKS):</b> Dang cai ngam qua winget...
+• <b>Backup:</b> $bakNote
 
-<b>LENH DIEU KHIEN QUA TELE</b>
-• /reset_ts — Cuong ep reset Tailscale &amp; gui lai IP
-• /reset_ts_hard — Xoa state cu (co backup) &amp; auth lai Tailscale
-• /reset_bore — Khoi dong lai Bore &amp; lay cong moi
-• /reset_rdp — Restart dich vu RDP &amp; ap lai Auto-Login
-• /cmd &lt;lenh&gt; — Chay lenh PowerShell cuu ho (timeout 30s)
-• /status — Xem trang thai truc tiep
-• /help — Xem huong dan lenh
+<b>LENH CUU HO (BOT CHAY RIENG, KHONG TREO)</b>
+• /status | /kick_rdp | /reset_rdp | /kill_heavy
+• /reset_ts | /reset_ts_hard | /reset_tunnels
+• /backup_now [path] | /chatgpt | /firefox | /cmd &lt;lenh&gt;
 "@
+    $sent = Send-Telegram $startupMsg
+    Write-Host ("[5/7] Gui Telegram startup: {0}" -f $sent) -ForegroundColor Green
 }
 
-function Protect-SecretOutput([string]$text) {
-    if (-not $text) { return '' }
-    $out = $text
-    foreach ($secretVal in @($pass, $tsKey, $tgToken)) {
-        if ($secretVal -and $secretVal.Length -ge 4) {
-            $out = $out.Replace($secretVal, '***REDACTED***')
-        }
-    }
-    return $out
-}
+# ------------------------------------------------------------------------------
+# 7. CAI CHATGPT (MSSTORE 9PLM9XGG6VKS) CHAY NGAM KHONG CHAN RDP
+# ------------------------------------------------------------------------------
+Write-Host '[6/7] Khoi dong cai dat ngam ChatGPT (winget 9PLM9XGG6VKS)...' -ForegroundColor Cyan
+Set-Content -Path $chatgptStatusFile -Value 'Dang cai dat...' -Encoding UTF8 -Force
+$cgInstallerPath = Join-Path $stateDir 'install_chatgpt.ps1'
+$cgBody = @'
+$ErrorActionPreference = 'Continue'
+$statusFile = $env:CG_STATUS_FILE
+$tgToken = $env:TELEGRAM_BOT_TOKEN
+$tgChatId = $env:TELEGRAM_CHAT_ID
+$runNumber = $env:RUN_NUMBER
 
-function Format-TelegramPre([string]$text, [int]$maxEncodedLen = 3500) {
-    if (-not $text) { return '(khong co output)' }
-    $clean = (Protect-SecretOutput $text).TrimEnd()
-    if (-not $clean) { return '(khong co output)' }
-    $truncated = $false
-    if ($clean.Length -gt 3200) {
-        $clean = $clean.Substring(0, 3200)
-        $truncated = $true
-    }
-    $encoded = Escape-Html $clean
-    while ($encoded.Length -gt $maxEncodedLen -and $clean.Length -gt 100) {
-        $clean = $clean.Substring(0, [int]($clean.Length * 0.8))
-        $encoded = Escape-Html $clean
-        $truncated = $true
-    }
-    if ($truncated) {
-        return "<pre>$encoded</pre>`n<i>...(output da duoc cat bot)</i>"
-    }
-    return "<pre>$encoded</pre>"
-}
-
-function Invoke-RemotePowerShell([string]$commandText, [int]$timeoutSec = 30) {
-    $pwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
-    if (-not $pwshExe) { $pwshExe = (Get-Command powershell -ErrorAction SilentlyContinue).Source }
-    if (-not $pwshExe) {
-        return [PSCustomObject]@{ ExitCode = -1; StdOut = ''; StdErr = 'Khong tim thay pwsh/powershell'; TimedOut = $false }
-    }
-    # Ep UTF-8 output va tat progress bar de tra ket qua sach se
-    $wrapped = '$ProgressPreference=''SilentlyContinue''; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ' + $commandText
-    $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($wrapped))
-    return Invoke-ProcessWithTimeout $pwshExe @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encodedCmd) $timeoutSec
-}
-
-function Build-StatusTelegramMessage {
-    $memStr = 'N/A'
-    try {
-        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
-        $freeGb = [Math]::Round($os.FreePhysicalMemory / 1MB, 2)
-        $totGb = [Math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
-        $memStr = "$freeGb / $totGb GB trong"
-    } catch {}
-    $boreAlive = ($script:boreProc -and -not $script:boreProc.HasExited)
-    $boreStr = if ($boreAlive -and $script:borePort) { "<code>bore.pub:$(Escape-Html $script:borePort)</code> (PID $($script:boreProc.Id))" } else { 'Offline' }
-    $rdpSvc = Get-Service -Name TermService -ErrorAction SilentlyContinue
-    $rdpState = if ($rdpSvc) { "$($rdpSvc.Status) | Port 3389: $(Test-LocalPort 3389)" } else { 'Unknown' }
-
-    return @"
-<b>TRANG THAI PHIEN #$runNumber</b>
-• <b>Con lai:</b> <code>$(Format-RemainingTime)</code> (het luc <code>$endVnStr</code>)
-• <b>Tailscale:</b> State=<code>$(Escape-Html $script:tsState)</code> | Online=<code>$script:tsOnline</code>
-• <b>Tailscale IP:</b> <code>$(Escape-Html $script:tsIp)</code> | Host=<code>$(Escape-Html $script:tsHostname)</code>
-• <b>So lan reset TS:</b> $script:tsResetCount
-• <b>Bore:</b> $boreStr | Reset: $script:boreResetCount
-• <b>RDP:</b> $(Escape-Html $rdpState)
-• <b>RAM:</b> $memStr
-"@
-}
-
-function Handle-TelegramCommands {
+function Notify-Tg([string]$msg) {
     if (-not $tgToken -or -not $tgChatId) { return }
     try {
-        $uri = "https://api.telegram.org/bot$tgToken/getUpdates?offset=$script:lastTgOffset&timeout=0"
-        $resp = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 10 -ErrorAction Stop
-        if (-not $resp.ok -or -not $resp.result) { return }
+        $payload = @{ chat_id = $tgChatId; text = $msg; parse_mode = 'HTML' } | ConvertTo-Json
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+        Invoke-RestMethod -Uri "https://api.telegram.org/bot$tgToken/sendMessage" -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8' -TimeoutSec 15 | Out-Null
+    } catch {}
+}
 
-        foreach ($upd in $resp.result) {
-            $script:lastTgOffset = ([int64]$upd.update_id) + 1
-            $msg = $upd.message
-            if (-not $msg -or -not $msg.chat -or -not $msg.text) { continue }
+$winget = (Get-Command winget -ErrorAction SilentlyContinue).Source
+if (-not $winget) {
+    $winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"
+}
+if (-not (Test-Path $winget)) {
+    Set-Content -Path $statusFile -Value 'Khong tim thay winget.exe tren Windows Server nay' -Encoding UTF8 -Force
+    Notify-Tg "<b>[Phien #$runNumber] ChatGPT:</b> Khong tim thay <code>winget.exe</code> tren runner."
+    exit 1
+}
 
-            # Chi chap nhan lenh tu dung Chat ID va dung nguoi gui da cau hinh
-            if ([string]$msg.chat.id -ne $tgChatId) { continue }
-            if ($msg.from -and ([string]$msg.from.id -ne $tgChatId)) { continue }
-            # Bo qua tin nhan cu truoc khi phien khoi dong
-            if ($msg.date -and ([int64]$msg.date -lt ($sessionStartUnix - 5))) { continue }
-
-            $rawText = ([string]$msg.text).Trim()
-            $firstToken = ($rawText -split '\s+')[0].ToLowerInvariant()
-            # Ho tro ca /cmd@ten_bot
-            $cmd = ($firstToken -split '@')[0]
-
-            switch ($cmd) {
-                { $_ -in '/reset_ts', '/reset', '/resettailscale' } {
-                    [void](Send-Telegram "<b>[Phien #$runNumber]</b> Dang cuong ep reset Tailscale...")
-                    $res = Reset-Tailscale -mode 'hard' -reason 'telegram_command'
-                    if ($res.Ok) {
-                        $dnsExtra = if ($script:tsDnsName) { "`n• <b>DNS:</b> <code>$(Escape-Html $script:tsDnsName)</code>" } else { '' }
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Reset Tailscale thanh cong!</b>`n• <b>IP:</b> <code>$(Escape-Html $script:tsIp)</code>`n• <b>Hostname:</b> <code>$(Escape-Html $script:tsHostname)</code>$dnsExtra`n• <b>User:</b> <code>$(Escape-Html $user)</code>")
-                    } else {
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Reset Tailscale chua thanh cong:</b>`n<code>$(Escape-Html $res.Detail)</code>`nThu dung /reset_ts_hard neu authkey dung duoc nhieu lan.")
-                    }
-                }
-                '/reset_ts_hard' {
-                    [void](Send-Telegram "<b>[Phien #$runNumber]</b> Dang deep-reset Tailscale (backup &amp; xoa state cu, auth lai)...")
-                    $res = Reset-Tailscale -mode 'wipe' -reason 'telegram_hard_reset'
-                    if ($res.Ok) {
-                        $dnsExtra = if ($script:tsDnsName) { "`n• <b>DNS:</b> <code>$(Escape-Html $script:tsDnsName)</code>" } else { '' }
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Deep-reset Tailscale thanh cong!</b>`n• <b>IP:</b> <code>$(Escape-Html $script:tsIp)</code>`n• <b>Hostname:</b> <code>$(Escape-Html $script:tsHostname)</code>$dnsExtra")
-                    } else {
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Deep-reset Tailscale that bai:</b>`n<code>$(Escape-Html $res.Detail)</code>")
-                    }
-                }
-                '/reset_bore' {
-                    [void](Send-Telegram "<b>[Phien #$runNumber]</b> Dang khoi dong lai Bore...")
-                    $script:boreResetCount++
-                    $bRes = Start-BoreTunnel -preferredPort '' -MaxRandomAttempts 2 -WaitSeconds 15
-                    if ($bRes.Ok) {
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Bore da ket noi lai!</b>`n• <b>Dia chi:</b> <code>bore.pub:$(Escape-Html $bRes.Port)</code>")
-                    } else {
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Loi khoi dong lai Bore:</b>`n<code>$(Escape-Html $bRes.Detail)</code>")
-                    }
-                }
-                '/reset_rdp' {
-                    [void](Send-Telegram "<b>[Phien #$runNumber]</b> Dang restart dich vu RDP &amp; ap lai Auto-Login...")
-                    Configure-PowerAndRdp
-                    Enable-FastAutoLogin $user $pass
-                    [void](Invoke-ProcessWithTimeout 'sc.exe' @('stop', 'TermService') 10)
-                    Start-Sleep -Seconds 2
-                    [void](Invoke-ProcessWithTimeout 'sc.exe' @('start', 'TermService') 10)
-                    Start-Sleep -Seconds 2
-                    [void](Send-Telegram "<b>[Phien #$runNumber] Da restart RDP.</b> Cong 3389: <code>$(Test-LocalPort 3389)</code>")
-                }
-                '/cmd' {
-                    $cmdBody = ''
-                    if ($rawText -match '^/cmd(?:@\S+)?(?:\s+([\s\S]*))?$') {
-                        $cmdBody = ([string]$Matches[1]).Trim()
-                    }
-                    if (-not $cmdBody) {
-                        [void](Send-Telegram "<b>[Phien #$runNumber]</b> Cu phap: <code>/cmd &lt;lenh PowerShell&gt;</code>`nVi du: <code>/cmd Get-Service Tailscale,TermService</code>")
-                        break
-                    }
-                    $execRes = Invoke-RemotePowerShell $cmdBody 30
-                    if ($execRes.TimedOut) {
-                        [void](Send-Telegram "<b>[Phien #$runNumber] /cmd TIMEOUT (30s)</b> — da dung tien trinh con.")
-                    } else {
-                        $combinedOut = ''
-                        if ($execRes.StdOut) { $combinedOut += $execRes.StdOut }
-                        if ($execRes.StdErr) {
-                            if ($combinedOut) { $combinedOut += "`n--- STDERR ---`n" }
-                            $combinedOut += $execRes.StdErr
-                        }
-                        $statusLabel = "Exit: $($execRes.ExitCode)"
-                        [void](Send-Telegram "<b>[Phien #$runNumber] /cmd</b> (<code>$statusLabel</code>)`n$(Format-TelegramPre $combinedOut)")
-                    }
-                }
-                '/status' {
-                    [void](Update-TailscaleStatus)
-                    [void](Send-Telegram (Build-StatusTelegramMessage))
-                }
-                '/help' {
-                    [void](Send-Telegram @"
-<b>LENH DIEU KHIEN (Phien #$runNumber)</b>
-• /reset_ts — Cuong ep restart service &amp; ket noi lai Tailscale
-• /reset_ts_hard — Xoa state cu (co backup tu dong) &amp; dang nhap lai Tailscale
-• /reset_bore — Khoi dong lai Bore tunnel &amp; lay cong moi
-• /reset_rdp — Restart TermService, Firewall &amp; Auto-Login
-• /cmd &lt;lenh&gt; — Chay PowerShell cuu ho tu xa (timeout 30s, che secret)
-• /status — Xem tinh trang live (IP, cong Bore, RAM, thoi gian con lai)
-"@)
-                }
-            }
-        }
-    } catch {
-        Write-Host "[TG] Loi polling: $($_.Exception.Message)" -ForegroundColor Yellow
+try {
+    $out = (& $winget install --id 9PLM9XGG6VKS --exact --source msstore --accept-source-agreements --accept-package-agreements --silent --disable-interactivity 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    $tail = ($out -replace '\s+', ' ').Trim()
+    if ($tail.Length -gt 240) { $tail = $tail.Substring($tail.Length - 240) }
+    if ($code -eq 0) {
+        Set-Content -Path $statusFile -Value 'Da cai thanh cong (exit=0)' -Encoding UTF8 -Force
+        Notify-Tg "<b>[Phien #$runNumber] ChatGPT (9PLM9XGG6VKS):</b> Da cai dat thanh cong!"
+    } else {
+        Set-Content -Path $statusFile -Value "Loi (exit=$code): $tail" -Encoding UTF8 -Force
+        $encTail = [System.Net.WebUtility]::HtmlEncode($tail)
+        Notify-Tg "<b>[Phien #$runNumber] ChatGPT (9PLM9XGG6VKS) chua cai duoc</b> (<code>exit=$code</code>):`n<code>$encTail</code>"
     }
+} catch {
+    $errMsg = $_.Exception.Message
+    Set-Content -Path $statusFile -Value "Loi: $errMsg" -Encoding UTF8 -Force
+    Notify-Tg "<b>[Phien #$runNumber] ChatGPT loi:</b> <code>$([System.Net.WebUtility]::HtmlEncode($errMsg))</code>"
 }
-
-Initialize-TelegramOffset
-Write-Host '[4/5] Dang gui thong tin phien qua Telegram...' -ForegroundColor Cyan
-if ($tgToken -and $tgChatId) {
-    $sent = Send-Telegram (Build-StartupTelegramMessage)
-    Write-Host ("[4/5] Gui Telegram startup: {0}" -f $sent) -ForegroundColor Green
-} else {
-    Write-Host '[4/5] Chua cau hinh TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID trong Secrets!' -ForegroundColor Yellow
-}
+'@
+Set-Content -Path $cgInstallerPath -Value $cgBody -Encoding UTF8 -Force
+$env:CG_STATUS_FILE = $chatgptStatusFile
+$pwshPath = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+if (-not $pwshPath) { $pwshPath = 'pwsh' }
+Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $cgInstallerPath) -WindowStyle Hidden | Out-Null
 
 # ------------------------------------------------------------------------------
-# 6. WATCHDOG LOOP 6 TIENG (TU PHUC HOI TAILSCALE + BORE + NHAN LENH TELEGRAM)
+# 8. WATCHDOG LOOP 6 TIENG (RESOURCE GUARD + BOT SUPERVISOR + TS + TUNNELS)
 # ------------------------------------------------------------------------------
-Write-Host '[5/5] Vao che do duy tri & Watchdog 6 tieng (Telegram + Tailscale + Bore)...' -ForegroundColor Cyan
+Write-Host '[7/7] Vao che do Watchdog 6 tieng...' -ForegroundColor Cyan
 
 $tsFailStreak = 0
 $lastTsResetAt = [DateTime]::UtcNow.AddMinutes(-5)
 $lastTsAlertAt = [DateTime]::UtcNow.AddHours(-1)
 $lastTsCheckAt = [DateTime]::UtcNow
 $lastBoreCheckAt = [DateTime]::UtcNow
-$boreBackoffSec = 30
+$boreBackoffSec = 60
+$lastStatusSaveAt = [DateTime]::UtcNow.AddSeconds(-20)
+$lastResourceCheckAt = [DateTime]::UtcNow
+$highCpuStreak = 0
+$lastResourceAlertAt = [DateTime]::UtcNow.AddHours(-1)
+$lastAutoBackupAt = [DateTime]::UtcNow
 $lastKnownTsIp = $script:tsIp
 $lastKnownTsHost = $script:tsHostname
-$lastTgPollAt = [DateTime]::UtcNow.AddSeconds(-10)
 
 try {
     while ([DateTime]::UtcNow -lt $sessionEndUtc) {
         $now = [DateTime]::UtcNow
 
-        # A. Poll lenh tu Telegram moi 6 giay
-        if (($now - $lastTgPollAt).TotalSeconds -ge 6) {
-            $lastTgPollAt = $now
-            Handle-TelegramCommands
+        # A. Giu Telegram Bot daemon luon song
+        if ($tgToken -and $tgChatId -and (-not $script:botProc -or $script:botProc.HasExited)) {
+            Write-Host '[SUPERVISOR] Telegram Bot daemon da dung, dang khoi dong lai...' -ForegroundColor Yellow
+            Start-TelegramBotDaemon
         }
 
-        # B. Watchdog Tailscale moi 20 giay
+        # B. Xu ly yeu cau /reset_tunnels tu Telegram Bot
+        if (Test-Path $resetTunnelsFlag) {
+            Remove-Item $resetTunnelsFlag -Force -ErrorAction SilentlyContinue
+            Write-Host '[WATCHDOG] Nhan tin hieu reset_tunnels...' -ForegroundColor Yellow
+            $bRes = Start-BoreTunnel '' 1 10
+            Start-NgrokTunnel
+            Start-CloudflaredSshTunnel
+            Save-SharedStatus
+            $msgLines = @("<b>[Phien #$runNumber] Da reset tunnels:</b>")
+            $msgLines += "• <b>Bore:</b> $(if ($script:borePort) { "<code>bore.pub:$script:borePort</code>" } else { 'Offline' })"
+            if ($script:ngrokAddr) { $msgLines += "• <b>ngrok:</b> <code>$(Escape-Html $script:ngrokAddr)</code>" }
+            if ($script:cfUrl) { $msgLines += "• <b>Cloudflare SSH:</b> <code>$(Escape-Html $script:cfUrl)</code>" }
+            [void](Send-Telegram ($msgLines -join "`n"))
+        }
+
+        # C. Tailscale Watchdog moi 20s (timeout-safe)
         if ($tsKey -and (($now - $lastTsCheckAt).TotalSeconds -ge 20)) {
             $lastTsCheckAt = $now
             $tsHealthy = Update-TailscaleStatus
@@ -1047,13 +1087,11 @@ try {
                 if (($script:tsIp -ne $lastKnownTsIp) -or ($script:tsHostname -ne $lastKnownTsHost)) {
                     $lastKnownTsIp = $script:tsIp
                     $lastKnownTsHost = $script:tsHostname
-                    [void](Send-Telegram "<b>[Phien #$runNumber] Cap nhat Tailscale:</b>`n• <b>IP:</b> <code>$(Escape-Html $script:tsIp)</code>`n• <b>Hostname:</b> <code>$(Escape-Html $script:tsHostname)</code>")
+                    [void](Send-Telegram "<b>[Phien #$runNumber] Cap nhat Tailscale:</b>`n• <b>IP:</b> <code>$(Escape-Html $script:tsIp)</code>`n• <b>Host:</b> <code>$(Escape-Html $script:tsHostname)</code>")
                 }
             } else {
                 $tsFailStreak++
-                Write-Host "[WATCHDOG] Tailscale khong on dinh (streak=$tsFailStreak, state=$script:tsState, online=$script:tsOnline)" -ForegroundColor Yellow
-
-                # Cho 2 lan lien tiep (~40s) va cach lan reset truoc >= 35s de tranh kick phien oan
+                Write-Host "[WATCHDOG] Tailscale khong on dinh (streak=$tsFailStreak, state=$script:tsState)" -ForegroundColor Yellow
                 if ($tsFailStreak -ge 2 -and (($now - $lastTsResetAt).TotalSeconds -ge 35)) {
                     $lastTsResetAt = [DateTime]::UtcNow
                     $mode = if ($tsFailStreak -eq 2) { 'soft' } else { 'hard' }
@@ -1064,59 +1102,111 @@ try {
                         $lastTsAlertAt = [DateTime]::UtcNow.AddHours(-1)
                         $lastKnownTsIp = $script:tsIp
                         $lastKnownTsHost = $script:tsHostname
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Watchdog da tu phuc hoi Tailscale ($mode)!</b>`n• <b>Truoc do:</b> <code>$(Escape-Html $prevState)</code>`n• <b>IP:</b> <code>$(Escape-Html $script:tsIp)</code>`n• <b>Hostname:</b> <code>$(Escape-Html $script:tsHostname)</code>")
+                        [void](Send-Telegram "<b>[Phien #$runNumber] Watchdog tu phuc hoi Tailscale ($mode)!</b>`n• <b>Truoc:</b> <code>$(Escape-Html $prevState)</code>`n• <b>IP:</b> <code>$(Escape-Html $script:tsIp)</code>")
                     } elseif ($tsFailStreak -ge 4 -and (([DateTime]::UtcNow - $lastTsAlertAt).TotalMinutes -ge 10)) {
                         $lastTsAlertAt = [DateTime]::UtcNow
-                        $boreHint = if ($script:borePort) { "<code>bore.pub:$(Escape-Html $script:borePort)</code>" } else { 'offline' }
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Canh bao:</b> Tailscale mat ket noi (<code>$(Escape-Html $script:tsState)</code>). Da thu tu phuc hoi nhung chua thanh cong. Ban co the thu /reset_ts_hard hoac dung Bore ($boreHint).")
+                        [void](Send-Telegram "<b>[Phien #$runNumber] Canh bao:</b> Tailscale mat ket noi (<code>$(Escape-Html $script:tsState)</code>). Dung /reset_ts_hard, /cmd hoac kenh SSH du phong.")
                     }
                 }
             }
         }
 
-        # C. Watchdog Bore (co backoff thong minh + log ly do neu rot)
+        # D. Bore Watchdog (backoff thong minh + khong spam)
         if (($now - $lastBoreCheckAt).TotalSeconds -ge $boreBackoffSec) {
             $lastBoreCheckAt = $now
             $boreDead = (-not $script:boreProc) -or $script:boreProc.HasExited -or (-not $script:borePort)
             if ($boreDead) {
-                $livedSec = 0
-                if ($script:boreStartedAt -ne [DateTime]::MinValue) {
-                    $livedSec = [int]([DateTime]::UtcNow - $script:boreStartedAt).TotalSeconds
-                }
-                $exitTail = ''
-                if ($script:boreProc -and $script:boreProc.HasExited) {
-                    $raw = (Strip-Ansi (Read-SharedFile $boreOutLog)) + ' ' + (Strip-Ansi (Read-SharedFile $boreErrLog))
-                    $raw = ($raw -replace '\s+', ' ').Trim()
-                    if ($raw.Length -gt 160) { $raw = $raw.Substring(0, 160) }
-                    $exitTail = "code=$($script:boreProc.ExitCode) lived=${livedSec}s $raw"
-                }
+                $livedSec = if ($script:boreStartedAt -ne [DateTime]::MinValue) { [int]([DateTime]::UtcNow - $script:boreStartedAt).TotalSeconds } else { 0 }
                 $oldPort = if ($script:borePort) { $script:borePort } else { '' }
-                Write-Host "[WATCHDOG] Bore mat ket noi ($exitTail), dang khoi dong lai..." -ForegroundColor Yellow
-                $script:boreResetCount++
-                $bRes = Start-BoreTunnel -preferredPort $oldPort -MaxRandomAttempts 1 -WaitSeconds 12
+                $bRes = Start-BoreTunnel $oldPort 1 10
                 if ($bRes.Ok) {
-                    Write-Host "[WATCHDOG] Bore da khoi dong lai: bore.pub:$($bRes.Port)" -ForegroundColor Green
-                    if ($livedSec -ge 90) {
-                        $boreBackoffSec = 30
-                    } else {
-                        # Neu Bore vua song duoc <90s lai chet, tang backoff tranh spam loop
-                        $boreBackoffSec = [Math]::Min(300, $boreBackoffSec * 2)
-                    }
+                    Write-Host "[WATCHDOG] Bore online: bore.pub:$($bRes.Port)" -ForegroundColor Green
+                    $boreBackoffSec = if ($livedSec -ge 90) { 30 } else { [Math]::Min(300, $boreBackoffSec * 2) }
                     if ($bRes.Port -ne $oldPort) {
-                        [void](Send-Telegram "<b>[Phien #$runNumber] Bore da tu ket noi lai!</b>`n• <b>Dia chi moi:</b> <code>bore.pub:$(Escape-Html $bRes.Port)</code>")
+                        [void](Send-Telegram "<b>[Phien #$runNumber] Bore da ket noi:</b> <code>bore.pub:$(Escape-Html $bRes.Port)</code>")
                     }
                 } else {
-                    Write-Host "[WATCHDOG] Bore loi: $($bRes.Detail)" -ForegroundColor Yellow
+                    Write-Host "[WATCHDOG] Bore chua len ($($bRes.Detail)) — thu lai sau ${boreBackoffSec}s" -ForegroundColor Gray
                     $boreBackoffSec = [Math]::Min(300, $boreBackoffSec * 2)
                 }
             } else {
-                $boreBackoffSec = 30
+                $boreBackoffSec = 60
             }
+        }
+
+        # E. Resource Guard & Priority Enforcement moi 60s
+        if (($now - $lastResourceCheckAt).TotalSeconds -ge 60) {
+            $lastResourceCheckAt = $now
+            Tune-ProcessPriorities
+            try {
+                $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+                $freeGb = [Math]::Round($os.FreePhysicalMemory / 1MB, 2)
+                $cpuLoad = [Math]::Round(((Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object -Property LoadPercentage -Average).Average), 0)
+                if ($cpuLoad -ge 95) { $highCpuStreak++ } else { $highCpuStreak = 0 }
+
+                if ((($freeGb -lt 1.5) -or ($highCpuStreak -ge 2)) -and (($now - $lastResourceAlertAt).TotalMinutes -ge 10)) {
+                    $lastResourceAlertAt = $now
+                    [void](Send-Telegram "<b>[Phien #$runNumber] CANH BAO TAI CAO:</b>`n• CPU: <code>${cpuLoad}%</code> | RAM trong: <code>${freeGb} GB</code>`nGui /kill_heavy de tat mpv/ffmpeg (hoac /kill_heavy all) tranh treo may!")
+                }
+            } catch {}
+        }
+
+        # F. Auto-Backup dinh ky neu user dat AUTO_BACKUP_MINUTES > 0
+        if ($autoBackupMin -gt 0 -and (($now - $lastAutoBackupAt).TotalMinutes -ge $autoBackupMin)) {
+            $lastAutoBackupAt = $now
+            $script:lastBackup = "Auto-run luc " + [DateTime]::UtcNow.Add($vnOffset).ToString('HH:mm:ss')
+            $autoBkCmd = @"
+`$7z='C:\Program Files\7-Zip\7z.exe'
+if (Test-Path `$7z) {
+  `$srcs=@("C:\Users\$user\Desktop","C:\Users\$user\Documents","C:\Users\$user\Downloads") | Where-Object { Test-Path `$_ }
+  if (`$srcs.Count -gt 0) {
+    `$out=Join-Path '$stateDir' ("auto_bak_" + (Get-Date -Format 'HHmmss') + ".7z")
+    `$za=@('a','-t7z','-mx=3','-xr!*.iso','-xr!*.vhdx')
+    if (`$env:BACKUP_PASS) { `$za += "-p`$(`$env:BACKUP_PASS)"; `$za += '-mhe=on' }
+    `$za += `$out; `$za += `$srcs
+    & `$7z @za | Out-Null
+    if (Test-Path `$out) {
+      `$mb=[Math]::Round((Get-Item `$out).Length/1MB,2)
+      if (`$env:RCLONE_CONFIG_BASE64) {
+        `$rc='$stateDir\rclone.exe'
+        if (-not (Test-Path `$rc)) {
+          `$rz='$stateDir\rc.zip'; Invoke-WebRequest -Uri 'https://downloads.rclone.org/rclone-current-windows-amd64.zip' -OutFile `$rz -UseBasicParsing -TimeoutSec 60
+          Expand-Archive `$rz -DestinationPath '$stateDir\rce' -Force
+          `$fx=Get-ChildItem '$stateDir\rce' -Recurse -Filter 'rclone.exe' | Select-Object -First 1
+          if (`$fx) { Copy-Item `$fx.FullName `$rc -Force }
+          Remove-Item `$rz,'$stateDir\rce' -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path `$rc) {
+          `$cf='$stateDir\rc.conf'; [IO.File]::WriteAllBytes(`$cf,[Convert]::FromBase64String(`$env:RCLONE_CONFIG_BASE64))
+          & `$rc copy `$out '$rcloneRemote' --config `$cf | Out-Null
+          Remove-Item `$cf -Force -ErrorAction SilentlyContinue
+        }
+      } elseif (`$mb -le 45 -and `$env:TELEGRAM_BOT_TOKEN -and `$env:TELEGRAM_CHAT_ID) {
+        & curl.exe -sS -X POST "https://api.telegram.org/bot`$(`$env:TELEGRAM_BOT_TOKEN)/sendDocument" -F "chat_id=`$(`$env:TELEGRAM_CHAT_ID)" -F "caption=[Auto-Backup #$runNumber] `$mb MB" -F "document=@`$out" | Out-Null
+      }
+      Remove-Item `$out -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+"@
+            $encBk = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($autoBkCmd))
+            Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encBk) -WindowStyle Hidden | Out-Null
+        }
+
+        # G. Ghi status.json cho Telegram Bot moi 15s
+        if (($now - $lastStatusSaveAt).TotalSeconds -ge 15) {
+            $lastStatusSaveAt = $now
+            Save-SharedStatus
         }
 
         Start-Sleep -Seconds 2
     }
 } finally {
+    Set-Content -Path $stopBotFlag -Value '1' -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+    if ($script:botProc -and -not $script:botProc.HasExited) { try { $script:botProc.Kill() } catch {} }
     Stop-BoreTunnel
-    Remove-Item $tempWork -Recurse -Force -ErrorAction SilentlyContinue
+    Stop-NgrokTunnel
+    Stop-CloudflaredTunnel
+    Remove-Item $stateDir -Recurse -Force -ErrorAction SilentlyContinue
 }
