@@ -160,15 +160,22 @@ function Invoke-ProcessWithTimeout([string]$filePath, [string[]]$arguments, [int
 
         if (-not $p.WaitForExit($timeoutSec * 1000)) {
             $result.TimedOut = $true
-            try { $p.Kill() } catch {}
+            try { $p.Kill($true) } catch { try { $p.Kill() } catch {} }
             return $result
         }
         $p.WaitForExit()
+        # Chong deadlock khi tien trinh con mo handle stdout/stderr ke thua
+        if ($outTask.Wait(3000)) {
+            $result.StdOut = $outTask.Result
+        }
+        if ($errTask.Wait(3000)) {
+            $result.StdErr = $errTask.Result
+        }
         $result.ExitCode = $p.ExitCode
-        $result.StdOut = $outTask.GetAwaiter().GetResult()
-        $result.StdErr = $errTask.GetAwaiter().GetResult()
     } catch {
         $result.StdErr = $_.Exception.Message
+    } finally {
+        if ($p) { try { $p.Dispose() } catch {} }
     }
     return $result
 }
@@ -225,9 +232,10 @@ function Configure-PowerAndRdp {
     powercfg /change monitor-timeout-ac 0 *>$null
     powercfg /hibernate off *>$null
 
-    # Bat RDP, tat NLA de ket noi tu dien thoai/may tinh muot hon, cho phep nhieu session
+    # Bat RDP, tat NLA de ket noi tu dien thoai/may tinh muot hon
+    # fSingleSessionPerUser=1: vao lai se gan dung phien cu, tranh mo 2 phien khangmc chiem kin 2 slot RDP cua Windows Server
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server' /v 'fDenyTSConnections' /t REG_DWORD /d 0 /f *>$null
-    reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server' /v 'fSingleSessionPerUser' /t REG_DWORD /d 0 /f *>$null
+    reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server' /v 'fSingleSessionPerUser' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'UserAuthentication' /t REG_DWORD /d 0 /f *>$null
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'SecurityLayer' /t REG_DWORD /d 1 /f *>$null
     reg add 'HKLM\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' /v 'fPromptForPassword' /t REG_DWORD /d 0 /f *>$null
@@ -434,10 +442,17 @@ function Wait-TailscaleServiceRunning([int]$timeoutSec = 25) {
     while ((Get-Date) -lt $deadline) {
         $svc = Get-Service -Name 'Tailscale' -ErrorAction SilentlyContinue
         if ($svc -and $svc.Status -eq 'Running') { return $true }
-        try { Start-Service -Name 'Tailscale' -ErrorAction SilentlyContinue } catch {}
+        [void](Invoke-ProcessWithTimeout 'sc.exe' @('start', 'Tailscale') 8)
         Start-Sleep -Seconds 2
     }
     return $false
+}
+
+function Stop-TailscaleServiceSafe {
+    [void](Invoke-ProcessWithTimeout 'sc.exe' @('stop', 'Tailscale') 10)
+    Start-Sleep -Seconds 2
+    Get-Process -Name 'tailscaled', 'tailscale-ipn' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
 }
 
 function Update-TailscaleStatus {
@@ -513,12 +528,9 @@ function Reset-Tailscale([string]$mode = 'soft', [string]$reason = 'manual') {
             [void](Wait-TailscaleServiceRunning 15)
             [void](Invoke-ProcessWithTimeout $script:tsExe @('up', '--unattended', '--accept-routes') 25)
         } else {
-            # Dung tailscale sach se va kill tien trinh bi treo
+            # Dung tailscale co timeout va kill tien trinh bi treo
             [void](Invoke-ProcessWithTimeout $script:tsExe @('down') 10)
-            try { Stop-Service -Name 'Tailscale' -Force -ErrorAction SilentlyContinue } catch {}
-            Start-Sleep -Seconds 2
-            Get-Process -Name 'tailscaled', 'tailscale-ipn' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
+            Stop-TailscaleServiceSafe
 
             if ($mode -eq 'wipe' -and (Test-Path $statePath)) {
                 Copy-Item $statePath $stateBackup -Force -ErrorAction SilentlyContinue
@@ -542,8 +554,7 @@ function Reset-Tailscale([string]$mode = 'soft', [string]$reason = 'manual') {
             if ($upRes.TimedOut -or $upRes.ExitCode -ne 0) {
                 # Neu wipe that bai (vd authkey dung 1 lan), khoi phuc state cu ngay
                 if ($backedUp -and (Test-Path $stateBackup)) {
-                    try { Stop-Service -Name 'Tailscale' -Force -ErrorAction SilentlyContinue } catch {}
-                    Start-Sleep -Seconds 1
+                    Stop-TailscaleServiceSafe
                     Copy-Item $stateBackup $statePath -Force -ErrorAction SilentlyContinue
                     [void](Wait-TailscaleServiceRunning 20)
                     [void](Invoke-ProcessWithTimeout $script:tsExe @('up', '--unattended', '--accept-routes') 25)
@@ -942,7 +953,9 @@ function Handle-TelegramCommands {
                     [void](Send-Telegram "<b>[Phien #$runNumber]</b> Dang restart dich vu RDP &amp; ap lai Auto-Login...")
                     Configure-PowerAndRdp
                     Enable-FastAutoLogin $user $pass
-                    Restart-Service -Name TermService -Force -ErrorAction SilentlyContinue
+                    [void](Invoke-ProcessWithTimeout 'sc.exe' @('stop', 'TermService') 10)
+                    Start-Sleep -Seconds 2
+                    [void](Invoke-ProcessWithTimeout 'sc.exe' @('start', 'TermService') 10)
                     Start-Sleep -Seconds 2
                     [void](Send-Telegram "<b>[Phien #$runNumber] Da restart RDP.</b> Cong 3389: <code>$(Test-LocalPort 3389)</code>")
                 }
@@ -986,7 +999,9 @@ function Handle-TelegramCommands {
                 }
             }
         }
-    } catch {}
+    } catch {
+        Write-Host "[TG] Loi polling: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
 }
 
 Initialize-TelegramOffset
