@@ -665,9 +665,16 @@ function Ensure-BoreBinary {
 
 function Parse-BorePortFromLogs {
     $combined = (Strip-Ansi (Read-SharedFile $boreOutLog)) + "`n" + (Strip-Ansi (Read-SharedFile $boreErrLog))
-    if ($combined -match 'bore\.pub:(\d{2,5})') { return $Matches[1] }
-    if ($combined -match 'listening\s+at\s+[^\s:]+:(\d{2,5})') { return $Matches[1] }
-    if ($combined -match 'remote_port["\s:=]+(\d{2,5})') { return $Matches[1] }
+    if (-not $combined) { return $null }
+    # Chi bat dung dong bao thanh cong (tranh bat nham 'could not connect to bore.pub:7835')
+    if ($combined -match 'listening\s+at\s+[^\s:]+:(\d{2,5})') {
+        $p = $Matches[1]
+        if ($p -ne '7835') { return $p }
+    }
+    if ($combined -match 'remote_port["\s:=]+(\d{2,5})') {
+        $p = $Matches[1]
+        if ($p -ne '7835') { return $p }
+    }
     return $null
 }
 
@@ -696,7 +703,7 @@ function Start-BoreTunnel {
 
     # Danh sach lan thu: thu port cu truoc (neu co), sau do chuyen sang port ngau nhien (--port 0)
     $attempts = @()
-    if ($preferredPort -match '^\d{2,5}$') { $attempts += $preferredPort }
+    if ($preferredPort -match '^\d{2,5}$' -and $preferredPort -ne '7835') { $attempts += $preferredPort }
     for ($k = 0; $k -lt $MaxRandomAttempts; $k++) { $attempts += '' }
 
     $oldNoColor = $env:NO_COLOR
@@ -731,18 +738,18 @@ function Start-BoreTunnel {
 
             for ($i = 0; $i -lt $WaitSeconds; $i++) {
                 Start-Sleep -Seconds 1
-                $foundPort = Parse-BorePortFromLogs
-                if ($foundPort) {
-                    $script:borePort = $foundPort
-                    $script:boreStartedAt = [DateTime]::UtcNow
-                    return [PSCustomObject]@{ Ok = $true; Port = $foundPort; Detail = "bore.pub:$foundPort" }
-                }
                 if ($script:boreProc -and $script:boreProc.HasExited) {
                     $raw = (Strip-Ansi (Read-SharedFile $boreOutLog)) + ' ' + (Strip-Ansi (Read-SharedFile $boreErrLog))
                     $raw = ($raw -replace '\s+', ' ').Trim()
                     if ($raw.Length -gt 180) { $raw = $raw.Substring(0, 180) }
                     $lastErr = if ($raw) { $raw } else { "bore exited (code $($script:boreProc.ExitCode))" }
                     break
+                }
+                $foundPort = Parse-BorePortFromLogs
+                if ($foundPort) {
+                    $script:borePort = $foundPort
+                    $script:boreStartedAt = [DateTime]::UtcNow
+                    return [PSCustomObject]@{ Ok = $true; Port = $foundPort; Detail = "bore.pub:$foundPort" }
                 }
             }
             Start-Sleep -Seconds 2
