@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tailscale_key:
-        description: 'Nhap Tailscale Auth Key moi can test (De trong neu dung Secret)'
+        description: 'Nhap Tailscale Auth Key moi (De trong neu dung Secret TAILSCALE_KEY)'
         required: false
         default: ''
       rdp_pass:
-        description: 'Mat khau RDP (Mac dinh: KhangSMP@2026)'
+        description: 'Mat khau RDP (De trong neu dung Secret RDP_PASS)'
         required: false
-        default: 'KhangSMP@2026'
+        default: ''
       hostname:
         description: 'Tailscale Hostname (Mac dinh: windows-test)'
         required: false
@@ -25,19 +25,22 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     permissions:
-      contents: write
+      contents: read
 
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Chay Windows RDP va Tunnel
+    - name: Chay Windows RDP, Tailscale Watchdog va Telegram Bot
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         INPUT_TS_KEY: ${{ github.event.inputs.tailscale_key }}
         SECRET_TS_KEY: ${{ secrets.TAILSCALE_KEY }}
         INPUT_RDP_PASS: ${{ github.event.inputs.rdp_pass }}
         SECRET_RDP_PASS: ${{ secrets.RDP_PASS }}
+        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         TS_HOSTNAME: ${{ github.event.inputs.hostname }}
         REPO_NAME: ${{ github.repository }}
+        RUN_NUMBER: ${{ github.run_number }}
+        RUN_ID: ${{ github.run_id }}
       run: pwsh -ExecutionPolicy Bypass -File .\start.ps1

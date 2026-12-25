@@ -1,7 +1,0 @@
-TAILSCALE_IP=100.88.233.59
-HOSTNAME=windows-test
-BORE=bore.pub:
-USER=khangmc
-ALT_USER=runneradmin
-PASS=KhangSMP@2026
-TIME=2026-12-25 00:36:52

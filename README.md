@@ -1,27 +1,35 @@
-# 🖥️ Windows RDP Free Node (Auto-Login & Pre-loaded Golden Pack 8.5 GB)
+# 🖥️ Windows RDP Test Node (Fast Auto-Login & Telegram Control)
 
-Repository máy ảo Windows miễn phí với tính năng **Auto-Login** và tự động nạp sẵn **Golden Pack 8.5 GB (kèm session Antigravity)** từ GitHub Release `v1.0.0`. Không còn phải đợi load profile khi đăng nhập RDP!
-
----
-
-### 🚀 CÁCH KHỞI CHẠY MÁY ẢO
-
-1. Truy cập vào mục Actions: **https://github.com/khang26042012/windows-rdp-free/actions**
-2. Ở cột bên trái, bấm vào **'Windows RDP Free'**.
-3. Bấm vào nút **'Run workflow'** bên phải:
-   - **`tailscale_key`**: Dán mã Tailscale Auth Key (hoặc để trống nếu đã cấu hình trong GitHub Secrets).
-   - **`rdp_pass`**: Mật khẩu máy ảo (mặc định: `KhangSMP@2026`).
-   - **`hostname`**: Tên máy Tailscale (mặc định: `windows-khang`).
-4. Bấm nút màu xanh **'Run workflow'**.
+Repository máy ảo Windows RDP nhẹ (không còn tải gói Golden Pack 8.5 GB), tự động kích hoạt **Auto-Login nhanh**, **Tailscale Watchdog** chống rớt, sửa lỗi **Bore TCP**, và gửi toàn bộ thông tin kết nối **riêng tư qua Telegram Bot** (không ghi ra file `.txt` công khai).
 
 ---
 
-### 📱 KẾT NỐI RDP
+### 🔐 GitHub Secrets cần cấu hình
 
-- Sau khi khởi động xong (khoảng 30-45 giây), thông tin kết nối sẽ tự động cập nhật vào file [`RDP_ACTIVE.txt`](./RDP_ACTIVE.txt).
-- **PC Name (Địa chỉ kết nối):**
-  - Khuyên dùng: Nhập trực tiếp **IP Tailscale** hiển thị trong `RDP_ACTIVE.txt`.
-  - Dự phòng: `bore.pub:<port>` (khi không dùng Tailscale).
-- **Username:** `khangmc` *(hoặc dự phòng: `runneradmin`)*.
-- **Password:** Mật khẩu đã đặt (mặc định: `KhangSMP@2026`).
-- **Giao diện & Ứng dụng:** Đã nạp sẵn 100% ngay từ đầu (Desktop, Antigravity, Windhawk, Discord, Chrome, Firefox...) mà không cần chờ đợi.
+Vào **Settings → Secrets and variables → Actions** và đảm bảo có các secret sau:
+- `TAILSCALE_KEY` — Tailscale Auth Key (khuyên dùng *Reusable* nếu muốn dùng `/reset_ts_hard`).
+- `RDP_PASS` — Mật khẩu đăng nhập RDP.
+- `TELEGRAM_BOT_TOKEN` — Token bot Telegram nhận thông tin phiên & điều khiển lệnh.
+- `TELEGRAM_CHAT_ID` — Chat ID Telegram duy nhất được phép nhận thông tin và gửi lệnh.
+
+---
+
+### 🚀 Cách khởi chạy
+
+1. Vào tab **Actions** → chọn **Windows RDP Test**.
+2. Bấm **Run workflow**:
+   - `tailscale_key`: Để trống để dùng Secret `TAILSCALE_KEY`.
+   - `rdp_pass`: Để trống để dùng Secret `RDP_PASS`.
+   - `hostname`: Tên máy Tailscale (mặc định: `windows-test`).
+3. Thông tin phiên (số phiên, giờ bắt đầu, giờ hết hạn 6 tiếng theo UTC+7, tài khoản, mật khẩu, IP/Hostname Tailscale, địa chỉ `bore.pub:<port>`) sẽ gửi thẳng vào Telegram của bạn.
+
+---
+
+### 🤖 Lệnh Telegram điều khiển từ xa
+
+- `/reset_ts` — Cưỡng ép restart dịch vụ & kết nối lại Tailscale (giữ state hiện tại).
+- `/reset_ts_hard` — Deep reset Tailscale (sao lưu & xóa state cũ, tự xác thực lại bằng `TAILSCALE_KEY`).
+- `/reset_bore` — Khởi động lại Bore tunnel & cấp lại cổng mới.
+- `/reset_rdp` — Restart dịch vụ RDP (`TermService`), Firewall & Auto-Login.
+- `/status` — Xem trạng thái trực tiếp (thời gian còn lại, Tailscale, Bore, RDP, RAM).
+- `/help` — Hiển thị danh sách lệnh.
