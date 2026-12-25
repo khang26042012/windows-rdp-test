@@ -84,6 +84,7 @@ $script:tsResetCount = 0
 $script:boreProc = $null
 $script:borePort = $null
 $script:boreResetCount = 0
+$script:boreStartedAt = [DateTime]::MinValue
 $script:lastTgOffset = 0
 $script:boreDir = Join-Path $tempWork 'bore'
 $script:boreExe = Join-Path $script:boreDir 'bore.exe'
@@ -368,18 +369,22 @@ $secPass = ConvertTo-SecureString $pass -AsPlainText -Force
 foreach ($u in @($user, 'runneradmin')) {
     $existingUser = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
     if ($existingUser) {
-        Set-LocalUser -Name $u -Password $secPass -ErrorAction SilentlyContinue
+        Set-LocalUser -Name $u -Password $secPass -PasswordNeverExpires $true -AccountNeverExpires -ErrorAction SilentlyContinue
     } else {
-        New-LocalUser -Name $u -Password $secPass -PasswordNeverExpires $true -AccountNeverExpires $true -ErrorAction SilentlyContinue | Out-Null
+        New-LocalUser -Name $u -Password $secPass -PasswordNeverExpires -AccountNeverExpires -ErrorAction SilentlyContinue | Out-Null
+        # Fallback bang net user /add neu New-LocalUser that bai (vd policy mat khau)
+        if (-not (Get-LocalUser -Name $u -ErrorAction SilentlyContinue)) {
+            net user $u "$pass" /add /expires:never /active:yes *>$null
+        }
     }
-    Set-LocalUser -Name $u -PasswordNeverExpires $true -AccountNeverExpires $true -ErrorAction SilentlyContinue
-    Add-LocalGroupMember -Group 'Administrators' -Member $u -ErrorAction SilentlyContinue
-    Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $u -ErrorAction SilentlyContinue
+    Set-LocalUser -Name $u -PasswordNeverExpires $true -AccountNeverExpires -ErrorAction SilentlyContinue
     Enable-LocalUser -Name $u -ErrorAction SilentlyContinue
-
     net user $u "$pass" /expires:never /active:yes *>$null
     net localgroup administrators $u /add *>$null
     net localgroup "Remote Desktop Users" $u /add *>$null
+
+    $verifiedUser = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
+    Write-Host ("[USER] {0} ready: {1}" -f $u, ([bool]$verifiedUser)) -ForegroundColor ($(if ($verifiedUser) { 'Green' } else { 'Red' }))
 }
 
 Enable-FastAutoLogin $user $pass
@@ -639,8 +644,10 @@ Install-And-Start-Tailscale
 # 4. BORE TCP TUNNEL (SUA LOI KHONG LAY DUOC PORT + AUTO RECONNECT)
 # ------------------------------------------------------------------------------
 function Ensure-BoreBinary {
-    if (Test-Path $script:boreExe) { return $true }
     New-Item -ItemType Directory -Path $script:boreDir -Force | Out-Null
+    # Tranh Windows Defender xoa nham bore.exe (issue ekzhang/bore#176)
+    try { Add-MpPreference -ExclusionPath $script:boreDir -ErrorAction SilentlyContinue } catch {}
+    if (Test-Path $script:boreExe) { return $true }
     $zipPath = Join-Path $tempWork 'bore.zip'
     for ($try = 1; $try -le 3; $try++) {
         try {
@@ -649,6 +656,7 @@ function Ensure-BoreBinary {
             Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
             if (Test-Path $script:boreExe) { return $true }
         } catch {
+            Write-Host "[BORE] Loi tai/giai nen bore.zip (lan $try): $($_.Exception.Message)" -ForegroundColor Yellow
             Start-Sleep -Seconds (2 * $try)
         }
     }
@@ -683,7 +691,7 @@ function Start-BoreTunnel {
         [int]$WaitSeconds = 18
     )
     if (-not (Ensure-BoreBinary)) {
-        return [PSCustomObject]@{ Ok = $false; Port = $null; Detail = 'Khong tai duoc bore.exe' }
+        return [PSCustomObject]@{ Ok = $false; Port = $null; Detail = 'Khong tai duoc bore.exe (hoac bi Defender chan)' }
     }
 
     # Danh sach lan thu: thu port cu truoc (neu co), sau do chuyen sang port ngau nhien (--port 0)
@@ -726,6 +734,7 @@ function Start-BoreTunnel {
                 $foundPort = Parse-BorePortFromLogs
                 if ($foundPort) {
                     $script:borePort = $foundPort
+                    $script:boreStartedAt = [DateTime]::UtcNow
                     return [PSCustomObject]@{ Ok = $true; Port = $foundPort; Detail = "bore.pub:$foundPort" }
                 }
                 if ($script:boreProc -and $script:boreProc.HasExited) {
@@ -1043,21 +1052,39 @@ try {
             }
         }
 
-        # C. Watchdog Bore (co backoff de khong lam cham Telegram polling khi bore.pub loi)
+        # C. Watchdog Bore (co backoff thong minh + log ly do neu rot)
         if (($now - $lastBoreCheckAt).TotalSeconds -ge $boreBackoffSec) {
             $lastBoreCheckAt = $now
             $boreDead = (-not $script:boreProc) -or $script:boreProc.HasExited -or (-not $script:borePort)
             if ($boreDead) {
+                $livedSec = 0
+                if ($script:boreStartedAt -ne [DateTime]::MinValue) {
+                    $livedSec = [int]([DateTime]::UtcNow - $script:boreStartedAt).TotalSeconds
+                }
+                $exitTail = ''
+                if ($script:boreProc -and $script:boreProc.HasExited) {
+                    $raw = (Strip-Ansi (Read-SharedFile $boreOutLog)) + ' ' + (Strip-Ansi (Read-SharedFile $boreErrLog))
+                    $raw = ($raw -replace '\s+', ' ').Trim()
+                    if ($raw.Length -gt 160) { $raw = $raw.Substring(0, 160) }
+                    $exitTail = "code=$($script:boreProc.ExitCode) lived=${livedSec}s $raw"
+                }
                 $oldPort = if ($script:borePort) { $script:borePort } else { '' }
-                Write-Host "[WATCHDOG] Bore mat ket noi, dang khoi dong lai..." -ForegroundColor Yellow
+                Write-Host "[WATCHDOG] Bore mat ket noi ($exitTail), dang khoi dong lai..." -ForegroundColor Yellow
                 $script:boreResetCount++
                 $bRes = Start-BoreTunnel -preferredPort $oldPort -MaxRandomAttempts 1 -WaitSeconds 12
                 if ($bRes.Ok) {
-                    $boreBackoffSec = 30
+                    Write-Host "[WATCHDOG] Bore da khoi dong lai: bore.pub:$($bRes.Port)" -ForegroundColor Green
+                    if ($livedSec -ge 90) {
+                        $boreBackoffSec = 30
+                    } else {
+                        # Neu Bore vua song duoc <90s lai chet, tang backoff tranh spam loop
+                        $boreBackoffSec = [Math]::Min(300, $boreBackoffSec * 2)
+                    }
                     if ($bRes.Port -ne $oldPort) {
                         [void](Send-Telegram "<b>[Phien #$runNumber] Bore da tu ket noi lai!</b>`n• <b>Dia chi moi:</b> <code>bore.pub:$(Escape-Html $bRes.Port)</code>")
                     }
                 } else {
+                    Write-Host "[WATCHDOG] Bore loi: $($bRes.Detail)" -ForegroundColor Yellow
                     $boreBackoffSec = [Math]::Min(300, $boreBackoffSec * 2)
                 }
             } else {
